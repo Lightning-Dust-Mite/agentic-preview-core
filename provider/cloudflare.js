@@ -1,3 +1,4 @@
+import { tunnelToken } from "../transport.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { config, domain, id } from "../registry.js";
@@ -166,6 +167,8 @@ export async function provision(c, api, state, save, output) {
     name: plan.name,
     config_src: "cloudflare",
   });
+  const token = await api(p.tunnel + "/" + tunnel.id + "/token");
+  check(tunnelToken.safeParse(token).success, "INVALID_TUNNEL_TOKEN");
   const services = [];
   for (const s of c.services) {
     const name = state.tag + "-" + s.name;
@@ -258,8 +261,6 @@ export async function provision(c, api, state, save, output) {
         dns.comment === state.tag,
     );
   }
-  const token = await api(p.tunnel + "/" + tunnel.id + "/token");
-  check(typeof token === "string" && token.length > 32 && !/\s/.test(token));
   output(connector, token);
   return plan;
 }

@@ -40,7 +40,7 @@ export const config = z
               .int()
               .min(1024)
               .max(65535)
-              .refine((p) => p !== 48971),
+              .refine((p) => p !== 48971 && p !== 48972),
             pid: z.int().positive(),
             websocketPath: z
               .string()

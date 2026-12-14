@@ -67,6 +67,7 @@ test("owner rejects hosts outside the selected zone and predefined audiences", (
     { aud: "a".repeat(64) },
     { reviewers: [] },
     { port: 48971 },
+    { port: 48972 },
   ]) {
     assert.equal(
       owner.safeParse({ ...c, services: [{ ...c.services[0], ...change }] })
@@ -238,3 +239,30 @@ for (const [field, value] of [
     },
   );
 }
+
+test("reject an unusable tunnel token before Access and DNS changes", async () => {
+  const { api, db } = fixture();
+  const state = journal(c);
+  const invalid = (path, ...rest) =>
+    path.endsWith("/token") ? "!".repeat(64) : api(path, ...rest);
+  await assert.rejects(
+    provision(
+      c,
+      invalid,
+      state,
+      () => {},
+      () => assert.fail("unexpected output"),
+    ),
+    /INVALID_TUNNEL_TOKEN/,
+  );
+  assert.deepEqual(
+    state.resources.map((r) => r.type),
+    ["tunnel"],
+  );
+  await rollback(c, api, state, () => {});
+  assert.equal(state.resources.length, 0);
+  assert.equal(db.size, 1);
+  const [[path, deny]] = db;
+  assert.ok(path.endsWith("/configurations"));
+  assert.deepEqual(deny.config.ingress, [{ service: "http_status:404" }]);
+});
