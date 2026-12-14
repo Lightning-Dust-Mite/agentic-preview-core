@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { isDeepStrictEqual } from "node:util";
 import http from "node:http";
-import { mkdirSync, lstatSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, lstatSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
 import { z } from "zod";
 import {
@@ -14,20 +14,7 @@ import {
   socketPath,
 } from "./registry.js";
 import { access, gateway } from "./gateway.js";
-const operations = [
-  "setup",
-  "doctor",
-  "list",
-  "publish",
-  "get",
-  "update",
-  "share",
-  "stop",
-];
-const input = z.strictObject({
-  op: z.enum([...operations, "suspend"]),
-  name: id.optional(),
-});
+import { operations, input, listenLocal } from "./ipc.js";
 const out = (value) => console.log(JSON.stringify(value));
 function rpc(query) {
   return new Promise((resolve) => {
@@ -56,15 +43,6 @@ function rpc(query) {
     );
     req.end(JSON.stringify(query));
   });
-}
-async function handle(query, routes) {
-  const parsed = input.safeParse(query);
-  if (!parsed.success) return { error: "INVALID_ARGUMENT" };
-  const { op, name } = parsed.data;
-  if (["setup", "doctor", "list"].includes(op))
-    return { services: await Promise.all(routes.map((r) => r.action("get"))) };
-  const route = routes.find((r) => r.service.name === name);
-  return route ? route.action(op) : { error: "NOT_AUTHORIZED" };
 }
 async function prepare(services, requireOnline) {
   const routes = await Promise.all(
@@ -120,30 +98,7 @@ async function listen(team, services, routes, listeners, accepting) {
   listeners.push(server);
   for (const socket of new Set(services.map((s) => socketPath(s.root)))) {
     const local = routes.filter((r) => socketPath(r.service.root) === socket);
-    const api = http.createServer(async (req, res) => {
-      try {
-        let data = "";
-        for await (const chunk of req) {
-          data += chunk;
-          if (data.length > 512) throw Error();
-        }
-        const result = accepting()
-          ? await handle(JSON.parse(data), local)
-          : { error: "UNAVAILABLE" };
-        res.end(JSON.stringify(result));
-      } catch {
-        res.end('{"error":"INVALID_ARGUMENT"}');
-      }
-    });
-    // The exclusive loopback listener serializes connector startup.
-    const old = lstatSync(socket, { throwIfNoEntry: false });
-    if (old) {
-      if (!old.isSocket() || old.uid !== process.getuid()) throw Error();
-      unlinkSync(socket);
-    }
-    api.listen(socket);
-    await once(api, "listening");
-    listeners.push(api);
+    listeners.push(await listenLocal(local, accepting));
   }
 }
 function reload(path, team, routes) {
@@ -278,7 +233,8 @@ async function mcp() {
 }
 const [op, name, ...rest] = process.argv.slice(2);
 try {
-  if (op === "managed") await (await import("./device.js")).managed(name);
+  if (op === "managed" && name && !rest.length)
+    await (await import("./device.js")).managed(name);
   else if (op === "serve") await serve(name);
   else if (op === "start" && name === undefined)
     await (await import("./provider/start.js")).selfHosted(serve);
@@ -291,13 +247,16 @@ try {
     out(result);
     if (result.error) process.exitCode = 1;
   }
-} catch {
-  out({
-    error: "START_FAILED",
-    check:
-      op === "start"
-        ? "Verify setup files, pinned cloudflared digest, listener PIDs and ports 48971 and 48972."
-        : "Verify private config, worktree, listener PID and connector port.",
-  });
+} catch (error) {
+  if (op === "managed" && error.message === "MANAGED_429")
+    out({ error: "MANAGED_429", retryAt: error.retryAt });
+  else
+    out({
+      error: "START_FAILED",
+      check:
+        op === "start"
+          ? "Verify setup files, pinned cloudflared digest, listener PIDs and ports 48971 and 48972."
+          : "Verify private config, worktree, listener PID and connector port.",
+    });
   process.exit(1);
 }

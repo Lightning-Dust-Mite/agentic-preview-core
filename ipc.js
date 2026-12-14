@@ -1,0 +1,70 @@
+import http from "node:http";
+import { lstatSync, unlinkSync } from "node:fs";
+import { once } from "node:events";
+import { z } from "zod";
+import { id, socketPath } from "./registry.js";
+
+export const operations = [
+  "setup",
+  "doctor",
+  "list",
+  "publish",
+  "get",
+  "update",
+  "share",
+  "stop",
+];
+export const input = z.strictObject({
+  op: z.enum([...operations, "suspend"]),
+  name: id.optional(),
+});
+async function handle(query, routes) {
+  const parsed = input.safeParse(query);
+  if (!parsed.success) return { error: "INVALID_ARGUMENT" };
+  const { op, name } = parsed.data;
+  if (["setup", "doctor", "list"].includes(op))
+    return { services: await Promise.all(routes.map((r) => r.action("get"))) };
+  const route = routes.find((r) => r.service.name === name);
+  return route ? route.action(op) : { error: "NOT_AUTHORIZED" };
+}
+// Call only after acquiring the exclusive loopback listener and checking
+// the owner directory. Expose only the routes in this physical worktree.
+export async function listenLocal(local, accepting) {
+  const socket = socketPath(local[0].service.root);
+  // Some systems truncate Unix socket paths. Never drop part of the root hash.
+  if (Buffer.byteLength(socket) > (process.platform === "darwin" ? 103 : 107))
+    throw Error("SOCKET_PATH_TOO_LONG");
+  if (local.some((r) => socketPath(r.service.root) !== socket)) throw Error();
+  const api = http.createServer(
+    {
+      requestTimeout: 5000,
+      headersTimeout: 5000,
+      connectionsCheckingInterval: 1000,
+    },
+    async (req, res) => {
+      res.setHeader("Connection", "close");
+      try {
+        let data = "";
+        for await (const chunk of req) {
+          data += chunk;
+          if (data.length > 512) throw Error();
+        }
+        const result = accepting()
+          ? await handle(JSON.parse(data), local)
+          : { error: "UNAVAILABLE" };
+        res.end(JSON.stringify(result));
+      } catch {
+        res.end('{"error":"INVALID_ARGUMENT"}');
+      }
+    },
+  );
+  // The exclusive loopback listener serializes connector startup.
+  const old = lstatSync(socket, { throwIfNoEntry: false });
+  if (old) {
+    if (!old.isSocket() || old.uid !== process.getuid()) throw Error();
+    unlinkSync(socket);
+  }
+  api.listen(socket);
+  await once(api, "listening");
+  return api;
+}
