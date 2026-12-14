@@ -1,10 +1,10 @@
-# Private frontend previews · development build
+# Agentic Preview · development build
 
 Give a reviewer a short-lived link to an approved app on your computer. Agents can publish, update and stop a named preview from its worktree. A live preview changes with your files. For a static review, pin a committed directory to a full Git object ID.
 
 **Local testing only.** No public release or verified hosted endpoint exists. Remote authentication, Cloudflare resource cleanup and release security review remain open. The self-hosted path needs no managed account. No usage telemetry is sent to the studio.
 
-Licensed under [Apache 2.0](LICENSE). The [studio repository](https://github.com/Lightning-Dust-Mite/agentic-preview-core) uses a temporary project name.
+Licensed under [Apache 2.0](LICENSE). Maintained by [Lightning Dust Mite](https://github.com/Lightning-Dust-Mite/agentic-preview-core).
 
 ## Try a trusted checkout
 

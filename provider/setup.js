@@ -13,6 +13,7 @@ import { z } from "zod";
 import { checkDir, directory, privateJSON } from "../registry.js";
 import {
   client,
+  throttled,
   owner,
   journal,
   preflight,
@@ -35,13 +36,13 @@ async function run() {
     throw Error("PRIVATE_FILE_REQUIRED");
   const c = privateJSON(file, owner);
   const api = client(c.token);
-  if (operation === "plan")
-    return { dryRun: true, ...(await preflight(c, api)) };
+
   mkdirSync(root, { recursive: true, mode: 0o700 });
   checkDir(root);
   const stateFile = join(root, "journal.json");
   const token = join(root, "tunnel.token");
   const connector = join(root, "connector.json");
+  const cooldown = join(root, "retry-after.json");
   const lock = join(root, "setup.lock");
   mkdirSync(lock);
   function write(file, data) {
@@ -53,6 +54,16 @@ async function run() {
     renameSync(temp, stateFile);
   }
   try {
+    if (existsSync(cooldown)) {
+      const retryAt = privateJSON(
+        cooldown,
+        z.int().nonnegative().max(8640000000000000),
+      );
+      if (Date.now() < retryAt) throw throttled(retryAt);
+      unlinkSync(cooldown);
+    }
+    if (operation === "plan")
+      return { dryRun: true, ...(await preflight(c, api)) };
     if (operation === "rollback") {
       const state = privateJSON(
         stateFile,
@@ -77,6 +88,11 @@ async function run() {
       write(token, key);
     });
     return { provisioned: true, ...plan, remoteHealth: "unverified" };
+  } catch (error) {
+    if (error.message === "CLOUDFLARE_429" && !existsSync(cooldown)) {
+      write(cooldown, JSON.stringify(error.retryAt));
+    }
+    throw error;
   } finally {
     rmdirSync(lock);
   }
@@ -91,7 +107,15 @@ try {
   console.log(
     JSON.stringify({
       error: code,
-      check: "Verify private config, authorization and rollback journal.",
+      ...(code === "CLOUDFLARE_429" && Number.isSafeInteger(error.retryAt)
+        ? {
+            retryAt: new Date(error.retryAt).toISOString(),
+            check:
+              "Wait for the provider cooldown. Inspect the rollback journal before another apply.",
+          }
+        : {
+            check: "Verify private config, authorization and rollback journal.",
+          }),
     }),
   );
   process.exitCode = 1;
