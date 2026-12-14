@@ -38,6 +38,20 @@ export const owner = z
       ctx.addIssue({ code: "custom", message: "INVALID_SERVICES" });
   });
 
+// Never replay a mutation after a throttle. Persist a deadline instead.
+export function retryDeadline(header, now = Date.now()) {
+  const hint = header?.trim() ?? "";
+  if (/^\d+$/.test(hint)) {
+    return Math.min(8640000000000000, now + Math.max(1, Number(hint)) * 1000);
+  }
+  const date = Date.parse(hint);
+  return Number.isFinite(date) && date > now ? date : now + 60000;
+}
+
+export function throttled(retryAt) {
+  return Object.assign(new Error("CLOUDFLARE_429"), { retryAt });
+}
+
 export function client(token, send = fetch) {
   return async function request(path, method = "GET", body) {
     const response = await send("https://api.cloudflare.com/client/v4" + path, {
@@ -50,6 +64,11 @@ export function client(token, send = fetch) {
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
+    if (response.status === 429) {
+      const retryAt = retryDeadline(response.headers.get("retry-after"));
+      await response.body?.cancel().catch(() => {});
+      throw throttled(retryAt);
+    }
     check(response.ok, "CLOUDFLARE_" + response.status);
     const data = await response.json();
     check(data.success === true && "result" in data, "CLOUDFLARE_REJECTED");
