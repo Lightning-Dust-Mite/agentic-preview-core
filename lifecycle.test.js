@@ -1,9 +1,9 @@
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { once } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import http from "node:http";
 import { tmpdir } from "node:os";
@@ -85,6 +85,28 @@ test(
   },
 );
 
+test("managed URL requires current routing confirmation, ready transport and an unexpired lease", async () => {
+  const { managedStatus } = await import("./device.js");
+  const pub = { host: "app.example.test", expires: 200, routed: true };
+  const ack = { expires: 200, routed: true };
+  const state = (healthy, response, now = 100000) =>
+    managedStatus("app", pub, healthy, response, 190000, now);
+  const active = state(true, ack);
+  assert.equal(active.state, "published");
+  assert.equal(active.url, "https://app.example.test");
+  assert.equal(active.remoteHealth, "unverified");
+  for (const result of [
+    state(false, ack),
+    state(true, { expires: 200 }),
+    state(true, { ...ack, routed: false }),
+  ]) {
+    assert.equal(result.state, "unrouted");
+    assert.ok(!("url" in result));
+  }
+  assert.throws(() => state(true, { ...ack, expires: 201 }), /INVALID_LEASE/);
+  assert.throws(() => state(true, ack, 190000), /INVALID_LEASE/);
+});
+
 test("managed startup reaches heartbeat, refuses a duplicate and cleans up after process loss", async (t) => {
   const { managed } = await import("./device.js");
   const { generateKeyPair, exportSPKI } = await import("jose");
@@ -119,6 +141,7 @@ test("managed startup reaches heartbeat, refuses a duplicate and cleans up after
   const events = [],
     leases = new Set();
   let current,
+    expires,
     lose = false;
   t.mock.method(globalThis, "fetch", async (url, opts) => {
     const action = url.split("/").pop();
@@ -132,27 +155,129 @@ test("managed startup reaches heartbeat, refuses a duplicate and cleans up after
       return Response.json({
         id: current,
         host: current + ".test.example.net",
-        expires: Math.floor(Date.now() / 1000) + 300,
+        expires: (expires = Math.floor(Date.now() / 1000) + 300),
         routed: false,
       });
     }
     assert.equal(data.id, current);
-    return Response.json({});
+    if (action === "heartbeat") {
+      assert.equal(data.healthy, false);
+      return Response.json({ expires, routed: true });
+    }
+    return Response.json({ stopped: true });
   });
+  assert.ok(socketPath(".").startsWith(sandbox + "/"));
   const stop = await managed(file);
   try {
     assert.deepEqual(events, ["publish", "heartbeat"]);
     await assert.rejects(managed(file), { code: "EADDRINUSE" });
     assert.equal(events.length, 2);
+    const cli = fileURLToPath(new URL("./cli.js", import.meta.url));
+    const env = { HOME: sandbox, PATH: "/bin:/usr/bin:/usr/sbin" };
+    const run = async (args, cwd = process.cwd()) => {
+      const result = await promisify(execFile)(
+        process.execPath,
+        [cli, ...args],
+        { env, cwd },
+      ).catch((error) => error);
+      return JSON.parse(result.stdout);
+    };
+    const info = await run(["get", "app"]);
+    assert.deepEqual(info, {
+      name: "app",
+      managed: true,
+      kind: "live-worktree",
+      state: "unrouted",
+      expires: new Date(expires * 1000).toISOString(),
+      remoteHealth: "unverified",
+    });
+    assert.deepEqual(await run(["list"]), { services: [info] });
+    assert.deepEqual(await run(["list"], dir), {
+      error: "NO_CONNECTOR_FOR_WORKTREE",
+    });
+    assert.deepEqual(await run(["stop", "other"]), { error: "NOT_AUTHORIZED" });
+    assert.deepEqual(await run(["suspend", "app"]), {
+      error: "MANAGED_REVIEW_UNSUPPORTED",
+    });
+    const { Client } =
+      await import("@modelcontextprotocol/sdk/client/index.js");
+    const { StdioClientTransport } =
+      await import("@modelcontextprotocol/sdk/client/stdio.js");
+    const client = new Client({ name: "fixture", version: "1.0" });
+    await client.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [cli, "mcp"],
+        env,
+      }),
+    );
+    try {
+      const tool = async (op) =>
+        (
+          await client.callTool({
+            name: "preview_" + op,
+            arguments: { name: "app" },
+          })
+        ).structuredContent;
+      assert.deepEqual(await tool("get"), info);
+      for (const op of ["publish", "share", "update"])
+        assert.deepEqual(await tool(op), { error: "UNROUTED" });
+      assert.deepEqual(await tool("stop"), {
+        name: "app",
+        state: "stopped",
+        managed: true,
+      });
+      assert.equal(existsSync(socketPath(".")), false);
+      assert.deepEqual(await tool("publish"), {
+        error: "NO_CONNECTOR_FOR_WORKTREE",
+      });
+      assert.equal(app.listening, true);
+    } finally {
+      await client.close();
+    }
+    const preload =
+      "globalThis.fetch = async () => new Response('private details', {status:429,headers:{'Retry-After':'47'}})";
+    const start = Date.now();
+    await assert.rejects(
+      promisify(execFile)(
+        process.execPath,
+        [
+          "--import=data:text/javascript," + encodeURIComponent(preload),
+          cli,
+          "managed",
+          file,
+        ],
+        { env },
+      ),
+      (error) => {
+        const { retryAt, ...rest } = JSON.parse(error.stdout);
+        assert.deepEqual(rest, { error: "MANAGED_429" });
+        assert.ok(Date.parse(retryAt) >= start + 47000);
+        return true;
+      },
+    );
+    assert.equal(existsSync(socketPath(".")), false);
   } finally {
     await stop();
   }
   lose = true;
   await assert.rejects(managed(file));
-  assert.deepEqual(events, ["publish", "heartbeat", "stop", "publish", "stop"]);
+  assert.deepEqual(
+    events.filter((op) => op !== "heartbeat"),
+    ["publish", "stop", "publish", "stop"],
+  );
 });
 
 // These checks share the two fixed loopback ports with the connector.
 // Register them in the same test process for sequential execution.
-import "./transport-checks.js";
-import "./provider/start-checks.js";
+// Load the connector with a private temporary HOME. No test may bind or
+// replace sockets in the operator's real registry.
+const sandbox = mkdtempSync(join(tmpdir(), "i-"));
+const previousHome = process.env.HOME;
+process.env.HOME = sandbox;
+const { socketPath } = await import("./registry.js");
+if (previousHome === undefined) delete process.env.HOME;
+else process.env.HOME = previousHome;
+after(() => rmSync(sandbox, { recursive: true, force: true }));
+await import("./transport-checks.js");
+await import("./provider/start-checks.js");
