@@ -151,3 +151,8 @@ test("managed startup reaches heartbeat, refuses a duplicate and cleans up after
   await assert.rejects(managed(file));
   assert.deepEqual(events, ["publish", "heartbeat", "stop", "publish", "stop"]);
 });
+
+// These checks share the two fixed loopback ports with the connector.
+// Register them in the same test process for sequential execution.
+import "./transport-checks.js";
+import "./provider/start-checks.js";

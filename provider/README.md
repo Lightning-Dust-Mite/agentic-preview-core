@@ -37,23 +37,28 @@ Check the proposed hosts. Only with authorization to create these resources, run
 node provider/setup.js apply "$HOME/.preview-local/cloudflare.json"
 ```
 
-Run these as separate, supervised processes. Keep both generated files private. Protect the tunnel token as a device credential.
+## Start the device
+
+Keep the generated connector, journal and device token private. Independently verify the installed cloudflared binary against its trusted distribution. In your owner shell create `~/.preview-local/transport.json` with mode 0600. Include exactly two fields. Set `binary` to `/usr/bin/cloudflared`, `/usr/local/bin/cloudflared` or `/opt/homebrew/bin/cloudflared`. Set `sha256` to the verified lowercase 64-character SHA-256 digest of the executable. Recheck and update the pin after an upgrade.
+
+Start the approved apps, confirm their configured PIDs and working directories, and leave ports 48971 and 48972 free. Run this in the trusted owner terminal.
 
 ```sh
-preview serve "$HOME/.preview-local/cloudflare/connector.json"
-cloudflared tunnel run --token-file "$HOME/.preview-local/cloudflare/tunnel.token"
+preview start
 ```
+
+The command checks the private files and launches a private copy of the pinned executable. The temporary directory must allow execution. No Cloudflare API token or managed account is needed to start. A connected result confirms local tunnel readiness only. Publishing stays disabled during startup. Losing tunnel readiness or the supervised child stops the connector and active routes. Check the app identity, binary pin and assigned ports before retrying. The standalone `preview serve "$HOME/.preview-local/cloudflare/connector.json"` command still runs the local connector without supervising any tunnel.
 
 From the authorized checkout, use `preview publish NAME` and verify the resulting URL in an authorized remote browser. Verify denial in an unrelated session as well. A successful setup does not establish remote health.
 
 ## Stop or dismantle
 
-Use `preview stop NAME` for a single route. For a complete device teardown stop every authorized route, then stop only this device's cloudflared and connector processes. Confirm cloudflared disconnected before running the command below. It disables ingress, removes journaled DNS, [revokes application sessions](https://developers.cloudflare.com/api/zero-trust/access/applications/methods/revoke-tokens/), removes apps, unused policies and tunnel, and removes generated credentials after success. The owner retains control of the separate API token and must retire it when done.
+Use `preview stop NAME` for a single route. For a complete device teardown stop every authorized route and use Ctrl-C in the owner terminal. The connector signals only its own tunnel child. If shutdown is interrupted or reports TUNNEL_EXIT_UNCONFIRMED, check for that child before restarting. Confirm cloudflared disconnected before running the command below. It disables ingress, removes journaled DNS, [revokes application sessions](https://developers.cloudflare.com/api/zero-trust/access/applications/methods/revoke-tokens/), removes apps, unused policies and tunnel, and removes generated credentials after success. The owner retains control of the separate API token and must retire it when done.
 
 ```sh
 node provider/setup.js rollback "$HOME/.preview-local/cloudflare.json"
 ```
 
-No automatic cleanup follows a failed apply. Use the same rollback command. Preserve `~/.preview-local/cloudflare/journal.json` throughout. A lost response, changed resource, active tunnel or ambiguous pending creation may require owner reconciliation against Cloudflare audit logs. Never delete resources by hostname alone. If interrupted, verify no setup process remains before removing an abandoned empty `setup.lock` directory. Never run concurrent setup jobs or modify provisioned objects externally.
+No automatic cleanup follows a failed apply. Use the same rollback command. Preserve `~/.preview-local/cloudflare/journal.json` throughout. A lost response, changed resource, active tunnel or ambiguous pending creation may require owner reconciliation against Cloudflare audit logs. Never delete resources by hostname alone. If interrupted, verify no setup or start process remains before removing an abandoned empty `setup.lock` directory. Never run concurrent setup jobs or modify provisioned objects externally.
 
 This release candidate helper handles up to 32 services per setup. Incomplete resource listings fail closed. Changing reviewers currently requires stopping and reprovisioning the device. Continuous revocation checking, token rotation, live Access policy readback compatibility, provider propagation and browser tests remain open. Local fixtures run with `node --test provider/*.test.js`.

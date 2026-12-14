@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
   realpathSync,
+  lstatSync,
   openSync,
   closeSync,
   constants,
@@ -39,7 +40,7 @@ export const config = z
               .int()
               .min(1024)
               .max(65535)
-              .refine((p) => p !== 48971),
+              .refine((p) => p !== 48971 && p !== 48972),
             pid: z.int().positive(),
             websocketPath: z
               .string()
@@ -61,7 +62,15 @@ export const config = z
       return new Set(assigned).size === assigned.length;
     }),
   );
+export function checkDir(dir) {
+  const s = lstatSync(dir);
+  if (!s.isDirectory() || s.uid !== process.getuid() || s.mode & 0o077)
+    throw Error("PRIVATE_DIRECTORY_REQUIRED");
+}
 export function privateJSON(path, schema) {
+  return schema.parse(JSON.parse(privateText(path)));
+}
+export function privateText(path) {
   const fd = openSync(
     path,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
@@ -75,7 +84,7 @@ export function privateJSON(path, schema) {
       st.mode & 0o077
     )
       throw Error("PRIVATE_FILE_REQUIRED");
-    return schema.parse(JSON.parse(readFileSync(fd, "utf8")));
+    return readFileSync(fd, "utf8");
   } finally {
     closeSync(fd);
   }

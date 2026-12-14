@@ -2,13 +2,13 @@
 
 Give a reviewer a short-lived link to an approved app on your computer. Agents can publish, update and stop a named preview from its worktree. A live preview changes with your files. For a static review, pin a committed directory to a full Git object ID.
 
-**Local testing only.** No public release or verified hosted endpoint exists. Remote authentication, Cloudflare resource cleanup, platform coverage, security review and distribution signing remain open. The self-hosted path needs no managed account. No usage telemetry is sent to the studio.
+**Local testing only.** No public release or verified hosted endpoint exists. Remote authentication, Cloudflare resource cleanup and release security review remain open. The self-hosted path needs no managed account. No usage telemetry is sent to the studio.
 
 Licensed under [Apache 2.0](LICENSE). The [studio repository](https://github.com/Lightning-Dust-Mite/agentic-preview-core) uses a temporary project name.
 
 ## Try a trusted checkout
 
-Use Node 24, npm, Git, ps and lsof on a disposable developer machine. Current smoke coverage is macOS Intel. Linux and Apple silicon still need independent installation checks. Windows is unsupported. Keep agent access limited to the app worktree and the preview tools. Code running with the operator's full account permissions can modify configuration, binaries and credentials. Use an OS sandbox and a trusted connector installation.
+Use Node 24, npm, Git, ps and lsof on a disposable developer machine. An earlier signed evaluation build passed installation smoke tests on Ubuntu 24.04 and macOS 15 on both Intel and Apple silicon. Check the [candidate workflow](https://github.com/Lightning-Dust-Mite/agentic-preview-core/actions/workflows/candidate.yml) for evidence on your exact revision. Windows is unsupported. Keep agent access limited to the app worktree and the preview tools. Code running with the operator's full account permissions can modify configuration, binaries and credentials. Use an OS sandbox and a trusted connector installation.
 
 ```sh
 npm ci --ignore-scripts
@@ -18,12 +18,12 @@ export PATH="$HOME/.local/bin:$PATH"
 preview list
 ```
 
-Run tests without a connector listening on 127.0.0.1 port 48971. The installer copies runtime files from the current directory. Use a clean trusted checkout or verified source archive. It installs locked runtime dependencies in a new private directory and refuses to overwrite files. A list outside an authorized worktree returns NO_CONNECTOR_FOR_WORKTREE.
+Run tests with loopback ports 48971 and 48972 free. The installer copies runtime files from the current directory. Use a clean trusted checkout or verified source archive. It installs locked runtime dependencies in a new private directory and refuses to overwrite files. A list outside an authorized worktree returns NO_CONNECTOR_FOR_WORKTREE.
 
 ## Connect a test app
 
 1. Follow the [Cloudflare setup guide](provider/README.md). Start with the dry run. The operator controls an isolated domain, Access identity policy, one tunnel for the device and per-service hostnames. Keep private configuration outside all worktrees.
-2. Start the connector and cloudflared in separate owner terminals. The connector accepts IPv4 loopback listeners bound only to 127.0.0.1. The named PID, user, working directory and process start must match. On restart the owner must recheck the application identity and refresh a changed PID. Nothing is published automatically.
+2. Run `preview start` in the owner terminal to start the connector and verified cloudflared together. Keep it running while you review. The connector accepts IPv4 loopback listeners bound only to 127.0.0.1. The named PID, user, working directory and process start must match. On restart the owner must recheck the application identity and refresh a changed PID. Nothing is published automatically.
 3. From the configured worktree root, run the commands below. Replace workshop with the approved name. Verify the returned URL from another network as the intended reviewer. A published local mapping alone gives no remote availability guarantee.
 
 ```sh
@@ -68,4 +68,4 @@ An isolated operator can opt in to managed transport by adding `tunnel` with an 
 
 Without transport the device stays unrouted. With transport the connector verifies ownership of the loopback readiness listener on port 48972, removes its temporary credential after startup, and stops on readiness loss. Connected status alone cannot certify reviewer access. Use Ctrl-C to stop this session and request remote cleanup. If cleanup is unconfirmed, verify the device in the management account before retrying.
 
-The connector launches a private copy of the verified executable. The temporary directory must allow execution. Shutdown closes the local gateway and waits up to five seconds to confirm child exit. Treat TUNNEL_EXIT_UNCONFIRMED or abrupt parent termination as incomplete cleanup. Check the device in the control plane and revoke its credentials before reuse.
+The connector launches a private copy of the verified executable. The temporary directory must allow execution. Shutdown allows the child five seconds for a graceful exit before forcing termination of that child. Treat TUNNEL_EXIT_UNCONFIRMED or abrupt parent termination as incomplete cleanup. Check the device in the control plane and revoke its credentials before reuse.

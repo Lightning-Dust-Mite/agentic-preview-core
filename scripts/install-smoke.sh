@@ -13,6 +13,7 @@ time ./install.sh
 bin="$HOME/.local/bin/preview"
 test -x "$bin"
 test -s "$HOME/.local/share/preview/LICENSE"
+test -s "$HOME/.local/share/preview/provider/start.js"
 test -s "$HOME/.local/share/preview/skills/private-preview/SKILL.md"
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1"}}}' | "$bin" mcp | grep -q '"serverInfo"'
 if ./install.sh; then exit 1; fi

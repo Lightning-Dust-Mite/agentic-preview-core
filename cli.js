@@ -5,6 +5,7 @@ import { mkdirSync, lstatSync, unlinkSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
 import { z } from "zod";
 import {
+  checkDir,
   config,
   directory,
   id,
@@ -65,13 +66,13 @@ async function handle(query, routes) {
   const route = routes.find((r) => r.service.name === name);
   return route ? route.action(op) : { error: "NOT_AUTHORIZED" };
 }
-async function serve(path) {
-  const { team, services } = privateJSON(path, config);
+async function prepare(services, requireOnline) {
   const routes = await Promise.all(
     services.map(async (service) => {
       try {
         return await register(service);
       } catch {
+        if (requireOnline) throw Error("SERVICE_OFFLINE");
         return {
           service,
           active: () => false,
@@ -108,14 +109,15 @@ async function serve(path) {
       return action(op);
     };
   }
+  return routes;
+}
+async function listen(team, services, routes, listeners, accepting) {
   const server = gateway(routes, access(team));
   mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const dir = lstatSync(directory);
-  if (!dir.isDirectory() || dir.uid !== process.getuid() || dir.mode & 0o077)
-    throw Error();
+  checkDir(directory);
   server.listen(48971, "127.0.0.1");
   await once(server, "listening");
-  const listeners = [];
+  listeners.push(server);
   for (const socket of new Set(services.map((s) => socketPath(s.root)))) {
     const local = routes.filter((r) => socketPath(r.service.root) === socket);
     const api = http.createServer(async (req, res) => {
@@ -125,7 +127,10 @@ async function serve(path) {
           data += chunk;
           if (data.length > 512) throw Error();
         }
-        res.end(JSON.stringify(await handle(JSON.parse(data), local)));
+        const result = accepting()
+          ? await handle(JSON.parse(data), local)
+          : { error: "UNAVAILABLE" };
+        res.end(JSON.stringify(result));
       } catch {
         res.end('{"error":"INVALID_ARGUMENT"}');
       }
@@ -140,45 +145,107 @@ async function serve(path) {
     await once(api, "listening");
     listeners.push(api);
   }
-  const check = setInterval(() => routes.forEach((r) => r.active()), 100);
-  function shutdown() {
-    clearInterval(check);
+}
+function reload(path, team, routes) {
+  try {
+    const next = privateJSON(path, config);
+    for (const route of routes) {
+      const match = next.services.find(
+        (s) =>
+          s.host === route.service.host &&
+          s.aud === route.service.aud &&
+          next.team === team,
+      );
+      if (
+        !match ||
+        !isDeepStrictEqual(
+          { ...match, reviewers: [] },
+          { ...route.service, reviewers: [] },
+        )
+      )
+        route.restrict([]);
+      else if (
+        route.service.reviewers.some((e) => !match.reviewers.includes(e))
+      )
+        route.restrict(match.reviewers);
+    }
+  } catch {
+    for (const route of routes) route.restrict([]);
+  }
+}
+async function serve(
+  path,
+  { team, services } = privateJSON(path, config),
+  connect,
+) {
+  const listeners = [];
+  let routes = [],
+    accepting = false,
+    connection,
+    check,
+    poll;
+  const done = Promise.withResolvers();
+  let closed = false;
+  function stop() {
+    if (closed) return;
+    closed = true;
+    accepting = false;
     routes.forEach((r) => r.stop());
-    for (const listener of [server, ...listeners]) {
+    done.resolve();
+  }
+  function lost() {
+    if (closed) return;
+    out({ error: "TUNNEL_OFFLINE" });
+    process.exitCode = 1;
+    stop();
+  }
+  async function probe() {
+    if (closed) return;
+    if (!(await connection.ready())) return lost();
+    if (!closed) poll = setTimeout(probe, 2000);
+  }
+  const refresh = () => (routes.length ? reload(path, team, routes) : stop());
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  process.on("SIGHUP", refresh);
+  try {
+    routes = await prepare(services, !!connect);
+    if (closed) return;
+    await listen(team, services, routes, listeners, () => accepting);
+    if (closed) return;
+    if (connect) {
+      connection = await connect(() => closed);
+      connection.exited.then(lost);
+      if (
+        !(await Promise.all(routes.map((r) => r.owned()))).every(Boolean) ||
+        !(await connection.ready())
+      )
+        throw Error("START_FAILED");
+      if (closed) return;
+      poll = setTimeout(probe, 2000);
+    }
+    accepting = true;
+    check = setInterval(() => routes.forEach((r) => r.active()), 100);
+    out({
+      connector: "ready",
+      services: services.map((s) => s.name),
+      ...(connect ? { tunnel: "connected", remoteHealth: "unverified" } : {}),
+    });
+    await done.promise;
+  } finally {
+    stop();
+    clearInterval(check);
+    clearTimeout(poll);
+    // Keep the denied gateway bound until the owned tunnel has exited.
+    await connection?.stop();
+    for (const listener of listeners) {
       listener.close();
       listener.closeAllConnections();
     }
+    process.off("SIGTERM", stop);
+    process.off("SIGINT", stop);
+    process.off("SIGHUP", refresh);
   }
-  process.on("SIGHUP", () => {
-    try {
-      const next = privateJSON(path, config);
-      for (const route of routes) {
-        const match = next.services.find(
-          (s) =>
-            s.host === route.service.host &&
-            s.aud === route.service.aud &&
-            next.team === team,
-        );
-        if (
-          !match ||
-          !isDeepStrictEqual(
-            { ...match, reviewers: [] },
-            { ...route.service, reviewers: [] },
-          )
-        )
-          route.restrict([]);
-        else if (
-          route.service.reviewers.some((e) => !match.reviewers.includes(e))
-        )
-          route.restrict(match.reviewers);
-      }
-    } catch {
-      for (const route of routes) route.restrict([]);
-    }
-  });
-  process.once("SIGTERM", shutdown);
-  process.once("SIGINT", shutdown);
-  out({ connector: "ready", services: services.map((s) => s.name) });
 }
 async function mcp() {
   const { McpServer } = await import("@modelcontextprotocol/sdk/server/mcp.js");
@@ -213,6 +280,8 @@ const [op, name, ...rest] = process.argv.slice(2);
 try {
   if (op === "managed") await (await import("./device.js")).managed(name);
   else if (op === "serve") await serve(name);
+  else if (op === "start" && name === undefined)
+    await (await import("./provider/start.js")).selfHosted(serve);
   else if (op === "mcp") await mcp();
   else {
     const result =
@@ -225,7 +294,10 @@ try {
 } catch {
   out({
     error: "START_FAILED",
-    check: "Verify private config, worktree, listener PID and connector port.",
+    check:
+      op === "start"
+        ? "Verify setup files, pinned cloudflared digest, listener PIDs and ports 48971 and 48972."
+        : "Verify private config, worktree, listener PID and connector port.",
   });
   process.exit(1);
 }
