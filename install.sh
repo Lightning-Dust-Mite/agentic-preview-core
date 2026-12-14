@@ -9,7 +9,7 @@ dest="$prefix/share/preview"
 mkdir -p "$prefix/share" "$prefix/bin"
 mkdir "$dest"
 trap 'rm -rf "$dest"' EXIT
-cp package.json package-lock.json cli.js device.js gateway.js registry.js snapshot.js websocket.js "$dest/"
+cp LICENSE package.json package-lock.json cli.js device.js gateway.js registry.js snapshot.js websocket.js "$dest/"
 mkdir -p "$dest/skills/private-preview" "$dest/provider" "$dest/review"
 cp skills/private-preview/SKILL.md "$dest/skills/private-preview/"
 cp provider/cloudflare.js provider/setup.js provider/README.md "$dest/provider/"

@@ -4,6 +4,8 @@ Give a reviewer a short-lived link to an approved app on your computer. Agents c
 
 **Local testing only.** No public release or verified hosted endpoint exists. Remote authentication, Cloudflare resource cleanup, platform coverage, security review and distribution signing remain open. The self-hosted path needs no managed account. No usage telemetry is sent to the studio.
 
+Licensed under [Apache 2.0](LICENSE). The [studio repository](https://github.com/Lightning-Dust-Mite/agentic-preview-core) uses a temporary project name.
+
 ## Try a trusted checkout
 
 Use Node 24, npm, Git, ps and lsof on a disposable developer machine. Current smoke coverage is macOS Intel. Linux and Apple silicon still need independent installation checks. Windows is unsupported. Keep agent access limited to the app worktree and the preview tools. Code running with the operator's full account permissions can modify configuration, binaries and credentials. Use an OS sandbox and a trusted connector installation.
