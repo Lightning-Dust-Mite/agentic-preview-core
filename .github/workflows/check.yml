@@ -4,7 +4,7 @@ permissions:
   contents: read
 jobs:
   verify:
-    if: github.repository_owner_id == '246092832'
+    if: github.repository_owner_id == '246092832' && github.event.repository.id == 1496027153
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -20,3 +20,4 @@ jobs:
       - run: npm test
       - run: npm audit --audit-level=high
       - run: npm audit signatures
+      - run: bash scripts/install-smoke.sh

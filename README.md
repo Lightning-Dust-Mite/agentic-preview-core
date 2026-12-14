@@ -55,3 +55,7 @@ Ask either agent to “List approved previews in this worktree. Publish workshop
 - [Git review](review/README.md) is experimental. Replace the live port and pid with revision and folder to serve a committed static folder. Only web assets are read, with a limit of 1,000 files, 8 MiB per blob and 64 MiB total. Symlinks fail closed. No build commands run. The review helper suspends stale or closed routes across connector restarts. Use a newly approved audience for any replacement.
 - Managed device support is for isolated integration testing. A control-plane allocation can remain unrouted. There is no public endpoint, billing or production service.
 - Uninstall with the trusted checkout's uninstall.sh after stopping sessions and completing provider rollback. It preserves operator configuration and credentials. Remove client registrations with their own MCP tools.
+
+## Verify an evaluation archive
+
+Use a trusted copy of this checkout, Node 24, npm, Git, lsof, ps, shasum and an authenticated GitHub CLI with attestation support. Choose a successful [candidate run](https://github.com/Lightning-Dust-Mite/agentic-preview-core/actions/workflows/candidate.yml) and independently confirm its full commit on main. Run `bash scripts/install-verified.sh RUN_ID COMMIT_SHA` with those two values. The installer verifies the studio workflow identity, main branch, reviewed commit, hosted runner and archive digest before extraction. Artifacts expire after seven days. Signing verifies origin and integrity only. The development builds have no production service guarantee.
