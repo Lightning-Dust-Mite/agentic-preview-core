@@ -55,7 +55,9 @@ export async function discover(name, processId) {
   id.parse(name);
   if (!/^[1-9]\d{0,8}$/.test(processId)) throw Error();
   const root = realpathSync(".");
-  const branch = await currentBranch(root);
+  // The first /usr/bin/git launch on macOS can include toolchain startup.
+  // This check precedes credential input. Live traffic keeps its short limit.
+  const branch = await currentBranch(root, 5000);
   // Inspect only the owner's selected PID. Multiple listeners are ambiguous.
   const names = run("lsof", [
     "-anP",
