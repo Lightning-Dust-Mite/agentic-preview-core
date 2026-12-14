@@ -5,8 +5,8 @@ import { config, domain, id } from "../registry.js";
 function check(ok, code = "UNEXPECTED_RESPONSE") {
   if (!ok) throw new Error(code);
 }
-const cfId = z.string().regex(/^[a-f0-9]{32}$/);
-const resourceId = z
+export const cfId = z.string().regex(/^[a-f0-9]{32}$/);
+export const resourceId = z
   .string()
   .regex(/^(?:[a-f0-9]{32}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/);
 export const owner = z

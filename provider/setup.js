@@ -1,7 +1,6 @@
 import { join } from "node:path";
 import {
   mkdirSync,
-  lstatSync,
   existsSync,
   writeFileSync,
   renameSync,
@@ -11,7 +10,7 @@ import {
 } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { directory, privateJSON } from "../registry.js";
+import { checkDir, directory, privateJSON } from "../registry.js";
 import {
   client,
   owner,
@@ -31,11 +30,6 @@ async function run() {
   )
     throw Error("INVALID_ARGUMENT");
   const root = join(directory, "cloudflare");
-  const checkDir = (dir) => {
-    const s = lstatSync(dir);
-    if (!s.isDirectory() || s.uid !== process.getuid() || s.mode & 0o077)
-      throw Error("PRIVATE_DIRECTORY_REQUIRED");
-  };
   checkDir(directory);
   if (realpathSync(file) !== join(realpathSync(directory), "cloudflare.json"))
     throw Error("PRIVATE_FILE_REQUIRED");

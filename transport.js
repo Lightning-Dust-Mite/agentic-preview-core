@@ -22,6 +22,14 @@ export const transport = z.strictObject({
   ]),
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
 });
+export function verifiedBinary(cfg) {
+  const { binary, sha256 } = transport.parse(cfg);
+  const executable = readFileSync(binary);
+  if (createHash("sha256").update(executable).digest("hex") !== sha256)
+    throw Error("BINARY_MISMATCH");
+  return executable;
+}
+export const tunnelToken = z.string().regex(/^[A-Za-z0-9+/=_-]{32,4096}$/);
 export async function startTunnel(
   cfg,
   publication,
@@ -29,17 +37,13 @@ export async function startTunnel(
   call,
   cancelled = () => false,
 ) {
-  const { binary, sha256 } = transport.parse(cfg);
-  const executable = readFileSync(binary);
-  if (createHash("sha256").update(executable).digest("hex") !== sha256)
-    throw Error("BINARY_MISMATCH");
+  const executable = verifiedBinary(cfg);
   const grant = await call("tunnel", { id: publication.id, lease });
   if (
     grant.id !== publication.id ||
     grant.host !== publication.host ||
     !z.uuid().safeParse(grant.tunnelId).success ||
-    typeof grant.token !== "string" ||
-    !/^[A-Za-z0-9+/=_-]{32,4096}$/.test(grant.token)
+    !tunnelToken.safeParse(grant.token).success
   )
     throw Error("TUNNEL_DENIED");
   if (cancelled()) throw Error("CANCELLED");
@@ -52,15 +56,18 @@ export async function monitor(executable, credential, cancelled, launch) {
   let child,
     closed = false;
   let shutdown;
+  const exited = Promise.withResolvers();
   function stop() {
     if (closed) return shutdown;
     closed = true;
+    exited.resolve();
     if (child?.pid && child.exitCode === null && child.signalCode === null) {
       shutdown = new Promise((resolve) => {
         const timeout = setTimeout(() => {
           console.error("TUNNEL_EXIT_UNCONFIRMED");
           process.exitCode = 1;
-          resolve();
+          // Only this child handle is ours. Never signal a PID from a file.
+          child.kill("SIGKILL");
         }, 5000);
         child.once("exit", () => {
           clearTimeout(timeout);
@@ -118,7 +125,7 @@ export async function monitor(executable, credential, cancelled, launch) {
     while (!closed && !cancelled() && Date.now() < deadline) {
       if (await ready()) {
         unlinkSync(token);
-        return { ready, stop };
+        return { ready, stop, exited: exited.promise };
       }
       await sleep(400);
     }
