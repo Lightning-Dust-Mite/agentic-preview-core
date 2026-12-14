@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { fork } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   mkdtempSync,
@@ -35,6 +35,7 @@ export async function startTunnel(
   publication,
   lease,
   call,
+  server,
   cancelled = () => false,
 ) {
   const executable = verifiedBinary(cfg);
@@ -47,7 +48,7 @@ export async function startTunnel(
   )
     throw Error("TUNNEL_DENIED");
   if (cancelled()) throw Error("CANCELLED");
-  return monitor(executable, grant.token, cancelled, spawn);
+  return supervise(server, executable, grant.token, cancelled);
 }
 export async function monitor(executable, credential, cancelled, launch) {
   const root = mkdtempSync(join(tmpdir(), "preview-tunnel-"));
@@ -133,5 +134,71 @@ export async function monitor(executable, credential, cancelled, launch) {
   } catch (e) {
     await stop();
     throw e;
+  }
+}
+
+// Duplicate the live gateway listener in the owner process. Passing an FD
+// reserves the port on connector loss without another accept loop. Node 24
+// on supported POSIX hosts exposes the descriptor on the server handle.
+// Missing support must fail before a tunnel or credential is sent.
+export async function supervise(server, executable, credential, cancelled) {
+  const fd = server._handle?.fd;
+  if (!server.listening || !Number.isInteger(fd) || fd < 3 || cancelled())
+    throw Error("NO_GATEWAY");
+  const owner = fork(new URL("./tunnel-owner.js", import.meta.url), [], {
+    env: { PATH: "/usr/bin:/bin" },
+    execArgv: [],
+    serialization: "advanced",
+    stdio: ["ignore", "ignore", "ignore", "ipc", fd],
+  });
+  let pending = Promise.withResolvers(),
+    closing = false;
+  const started = pending.promise;
+  const ended = Promise.withResolvers();
+  function stop() {
+    if (!closing) {
+      closing = true;
+      if (owner.connected) owner.disconnect();
+    }
+    return ended.promise;
+  }
+  owner.on("error", stop);
+  function gone() {
+    closing = true;
+    pending?.resolve(false);
+    ended.resolve();
+  }
+  owner.once("exit", gone);
+  owner.once("close", gone);
+  owner.on("message", (value) => {
+    pending?.resolve(value === true && !closing);
+    pending = null;
+  });
+  function send(message) {
+    if (!owner.connected) return stop();
+    owner.send(message, (error) => {
+      if (error) stop();
+    });
+  }
+  function ready() {
+    if (closing || !owner.connected) return Promise.resolve(false);
+    if (!pending) {
+      pending = Promise.withResolvers();
+      send("ready");
+    }
+    return pending.promise;
+  }
+  const poll = setInterval(() => {
+    if (cancelled()) stop();
+  }, 100);
+  try {
+    send({ executable, credential });
+    if (!(await started) || cancelled()) throw Error("TUNNEL_OFFLINE");
+    return { ready, stop, exited: ended.promise };
+  } catch (error) {
+    await stop();
+    throw error;
+  } finally {
+    clearInterval(poll);
   }
 }

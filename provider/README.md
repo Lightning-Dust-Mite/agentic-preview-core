@@ -66,3 +66,16 @@ This release candidate helper handles up to 32 services per setup. Incomplete re
 ### If Cloudflare limits requests
 
 Keep one device tunnel running for its approved services. Publishing or updating a service does not require running setup again. The setup helper serializes plans and changes locally. A 429 response records a private retry deadline from Retry-After, with a one-minute fallback if no usable hint is present. The helper reports the UTC deadline and sends no further API requests until it passes. It never replays writes automatically. Check the rollback journal and resolve any pending change before applying again. This workflow uses your named tunnel. It does not depend on TryCloudflare availability.
+
+## Recover after a connector crash
+
+On supported Node 24 hosts a separate local process owns the tunnel and
+retains the gateway port during shutdown. If the connector exits abruptly,
+that process stops its own tunnel. Wait for ports 48971 and 48972 to be free,
+then run `preview start` again. The new connector starts with all routes
+stopped. Revoke stale Access sessions upstream before republishing.
+
+Setup and startup share an OS lock in `setup.sqlite`. Keep this file in the
+private configuration directory. An older installation may also have a
+`setup.lock` directory. Do not run multiple installer versions concurrently
+or remove a lock while a connector or setup job may still be running.

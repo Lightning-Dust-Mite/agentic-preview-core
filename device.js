@@ -238,6 +238,7 @@ export async function managed(path) {
         pub,
         lease,
         call,
+        server,
         () => cancelled,
       );
       connection.exited.then(() => {

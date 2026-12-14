@@ -1,3 +1,4 @@
+import { acquire } from "./lease.js";
 import { join } from "node:path";
 import {
   mkdirSync,
@@ -5,7 +6,6 @@ import {
   writeFileSync,
   renameSync,
   unlinkSync,
-  rmdirSync,
   realpathSync,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -43,8 +43,7 @@ async function run() {
   const token = join(root, "tunnel.token");
   const connector = join(root, "connector.json");
   const cooldown = join(root, "retry-after.json");
-  const lock = join(root, "setup.lock");
-  mkdirSync(lock);
+  const release = acquire(root);
   function write(file, data) {
     writeFileSync(file, data, { flag: "wx", mode: 0o600, flush: true });
   }
@@ -94,7 +93,7 @@ async function run() {
     }
     throw error;
   } finally {
-    rmdirSync(lock);
+    release();
   }
 }
 
