@@ -1,10 +1,18 @@
 import { execFileSync } from "node:child_process";
-import { lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { once } from "node:events";
+import { mkdirSync, realpathSync } from "node:fs";
+import { createServer } from "node:http";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { provider, requireRule, verifyDelivery } from "./provider.js";
+import { checkDir, privateText } from "../registry.js";
+import {
+  provider,
+  requireRule,
+  signingKey,
+  verifyDelivery,
+} from "./provider.js";
 
 const env = {
   PATH: "/usr/bin:/bin",
@@ -173,26 +181,106 @@ export async function transaction(db, c, digest, run) {
   }
 }
 
+// Each listener has one immutable owner binding. A trusted local forwarder
+// supplies raw bytes only. Never return provider data or error text over HTTP.
+export async function listen(c, deliver) {
+  signingKey(c);
+  let busy = false;
+  const server = createServer(
+    {
+      maxHeaderSize: 16384,
+      headersTimeout: 5000,
+      requestTimeout: 10000,
+      connectionsCheckingInterval: 1000,
+    },
+    async (req, res) => {
+      const reply = (status) => {
+        if (res.destroyed || res.headersSent) return;
+        if (status === 503) res.setHeader("Retry-After", "5");
+        res.writeHead(status, {
+          Connection: "close",
+          "Cache-Control": "no-store",
+          "Content-Length": 0,
+        });
+        res.end();
+      };
+      const h = req.headers;
+      if (
+        req.method !== "POST" ||
+        req.url !== "/hook" ||
+        req.socket.remoteAddress !== "127.0.0.1" ||
+        h.host !== "127.0.0.1:" + req.socket.localPort ||
+        Object.values(req.headersDistinct).some(
+          (values) => values.length !== 1,
+        ) ||
+        ["origin", "upgrade", "transfer-encoding", "content-encoding"].some(
+          (key) => key in h,
+        ) ||
+        !/^application\/json(?:;\s*charset=utf-8)?$/i.test(
+          h["content-type"] ?? "",
+        )
+      )
+        return reply(400);
+      const length = Number(h["content-length"]);
+      if (!(length > 0)) return reply(411);
+      if (length > 2 ** 20) return reply(413);
+      let digest;
+      try {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        digest = verifyDelivery(c, h, Buffer.concat(chunks));
+      } catch {
+        return reply(403);
+      }
+      if (busy) return reply(503);
+      busy = true;
+      try {
+        await deliver(digest);
+        reply(204);
+      } catch (error) {
+        reply(error?.message === "REPLAY" ? 204 : 503);
+      } finally {
+        busy = false;
+      }
+    },
+  );
+  server.maxHeadersCount = 0; // Keep every header within the byte limit to detect duplicates.
+  server.maxConnections = 8;
+  server.maxRequestsPerSocket = 1;
+  server.on("checkContinue", (_, res) =>
+    res.writeHead(417, { Connection: "close" }).end(),
+  );
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return server;
+}
+
 async function main() {
   process.umask(0o077);
   const [path, mode = "sync", ...extra] = process.argv.slice(2);
-  requireRule(["sync", "hook"].includes(mode) && extra.length === 0);
+  requireRule(["sync", "hook", "listen"].includes(mode) && extra.length === 0);
   const dir = join(homedir(), ".preview-local");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const privateOwner = (s) => s.uid === process.getuid() && !(s.mode & 0o077);
-  const parent = lstatSync(dir),
-    file = lstatSync(path);
+  checkDir(dir);
   requireRule(
-    parent.isDirectory() &&
-      privateOwner(parent) &&
-      file.isFile() &&
-      privateOwner(file) &&
-      realpathSync(path).startsWith(realpathSync(dir) + "/"),
+    dirname(realpathSync(path)) === realpathSync(dir),
     "PRIVATE_FILE_REQUIRED",
   );
-  const c = JSON.parse(readFileSync(path, "utf8"));
+  const c = JSON.parse(privateText(path));
   requireRule(realpathSync(c.root) === c.root);
   const api = provider(c);
+  const deliver = async (digest) => {
+    const db = new DatabaseSync(join(dir, "reviews.sqlite"));
+    try {
+      return await transaction(db, c, digest, () => reconcile(c, api));
+    } finally {
+      db.close();
+    }
+  };
+  if (mode === "listen") {
+    const server = await listen(c, deliver);
+    return { url: "http://127.0.0.1:" + server.address().port + "/hook" };
+  }
   let digest;
   if (mode === "hook") {
     let length = 0;
@@ -209,12 +297,7 @@ async function main() {
       Buffer.from(event.base64, "base64"),
     );
   }
-  const db = new DatabaseSync(join(dir, "reviews.sqlite"));
-  try {
-    return await transaction(db, c, digest, () => reconcile(c, api));
-  } finally {
-    db.close();
-  }
+  return deliver(digest);
 }
 if (import.meta.main) {
   try {
