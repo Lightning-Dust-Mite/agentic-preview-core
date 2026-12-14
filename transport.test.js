@@ -24,12 +24,17 @@ test(
   async (t) => {
     const secret = randomBytes(48).toString("base64");
     let child, token, root;
+    const verified = randomBytes(64);
     const connection = await monitor(
-      "/usr/bin/cloudflared",
+      verified,
       secret,
       () => false,
-      (_, args, options) => {
+      (binary, args, options) => {
         root = options.cwd;
+        assert.equal(statSync(root).mode & 0o777, 0o700);
+        assert.equal(binary, root + "/cloudflared");
+        assert.equal(statSync(binary).mode & 0o777, 0o500);
+        assert.deepEqual(readFileSync(binary), verified);
         token = args[args.indexOf("--token-file") + 1];
         assert.equal(statSync(token).mode & 0o777, 0o600);
         assert.equal(readFileSync(token, "utf8"), secret);
@@ -53,7 +58,8 @@ test(
     assert.equal(existsSync(token), false);
     assert.equal(await connection.ready(), true);
     const done = once(child, "exit");
-    connection.stop();
+    await connection.stop();
+    assert.ok(child.signalCode || child.exitCode !== null);
     await done;
     assert.equal(await connection.ready(), false);
     assert.equal(existsSync(root), false);

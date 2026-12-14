@@ -30,9 +30,8 @@ export async function startTunnel(
   cancelled = () => false,
 ) {
   const { binary, sha256 } = transport.parse(cfg);
-  if (
-    createHash("sha256").update(readFileSync(binary)).digest("hex") !== sha256
-  )
+  const executable = readFileSync(binary);
+  if (createHash("sha256").update(executable).digest("hex") !== sha256)
     throw Error("BINARY_MISMATCH");
   const grant = await call("tunnel", { id: publication.id, lease });
   if (
@@ -44,22 +43,39 @@ export async function startTunnel(
   )
     throw Error("TUNNEL_DENIED");
   if (cancelled()) throw Error("CANCELLED");
-  return monitor(binary, grant.token, cancelled, spawn);
+  return monitor(executable, grant.token, cancelled, spawn);
 }
-export async function monitor(binary, credential, cancelled, launch) {
+export async function monitor(executable, credential, cancelled, launch) {
   const root = mkdtempSync(join(tmpdir(), "preview-tunnel-"));
   const token = join(root, "token");
   const config = join(root, "config.yml");
   let child,
     closed = false;
+  let shutdown;
   function stop() {
-    if (closed) return;
+    if (closed) return shutdown;
     closed = true;
-    if (child?.pid && child.exitCode === null && child.signalCode === null)
+    if (child?.pid && child.exitCode === null && child.signalCode === null) {
+      shutdown = new Promise((resolve) => {
+        const timeout = setTimeout(() => {
+          console.error("TUNNEL_EXIT_UNCONFIRMED");
+          process.exitCode = 1;
+          resolve();
+        }, 5000);
+        child.once("exit", () => {
+          clearTimeout(timeout);
+          resolve();
+        });
+      });
       child.kill("SIGTERM");
+    }
     rmSync(root, { recursive: true, force: true });
+    return shutdown;
   }
   try {
+    // Execute the exact bytes verified before the network round trip.
+    const binary = join(root, "cloudflared");
+    writeFileSync(binary, executable, { mode: 0o500, flag: "wx" });
     writeFileSync(token, credential, { mode: 0o600, flag: "wx" });
     writeFileSync(config, "{}\n", { mode: 0o600, flag: "wx" });
     child = launch(
@@ -108,7 +124,7 @@ export async function monitor(binary, credential, cancelled, launch) {
     }
     throw Error("TUNNEL_OFFLINE");
   } catch (e) {
-    stop();
+    await stop();
     throw e;
   }
 }
