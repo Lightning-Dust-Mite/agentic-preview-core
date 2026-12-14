@@ -106,12 +106,12 @@ async function run(file, args) {
   ).stdout.trim();
 }
 // Pin the process generation and its working directory, not just the port.
-export async function currentBranch(root) {
+export async function currentBranch(root, timeout = 2000) {
   const git = async (...args) =>
     (
       await exec("/usr/bin/git", args, {
         cwd: root,
-        timeout: 2000,
+        timeout,
         env: {
           PATH: "/usr/bin:/bin",
           LC_ALL: "C",
