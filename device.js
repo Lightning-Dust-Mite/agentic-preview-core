@@ -19,6 +19,7 @@ import { transport, startTunnel } from "./transport.js";
 const settings = z.strictObject({
   management: domain,
   tunnel: transport.optional(),
+  generation: z.string().min(1).max(128).optional(),
   previewDomain: domain,
   device: z.uuid(),
   token: z.string().regex(/^[\w-]{43}$/),
@@ -157,6 +158,8 @@ export async function managed(path) {
   const startup = new AbortController();
   const call = api(cfg, startup.signal);
   const generation = await identity(s);
+  if (cfg.generation !== undefined && generation !== cfg.generation)
+    throw Error("OWNER_CHANGED");
   const lease = randomUUID();
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   checkDir(directory);

@@ -132,11 +132,15 @@ export async function pair(host, name, pid) {
   );
   const binding = validate(await readBinding(), host);
   if ((await identity(service)) !== generation) throw Error();
-  writeFileSync(dest, JSON.stringify({ ...binding, service, tunnel }), {
-    mode: 0o600,
-    flag: "wx",
-    flush: true,
-  });
+  writeFileSync(
+    dest,
+    JSON.stringify({ ...binding, service, tunnel, generation }),
+    {
+      mode: 0o600,
+      flag: "wx",
+      flush: true,
+    },
+  );
   return {
     paired: true,
     service: name,
