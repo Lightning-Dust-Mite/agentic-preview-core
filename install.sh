@@ -13,7 +13,7 @@ trap 'rm -rf "$dest"' EXIT
 cp LICENSE package.json package-lock.json cli.js ipc.js device.js transport.js gateway.js registry.js snapshot.js websocket.js "$dest/"
 mkdir -p "$dest/skills/private-preview" "$dest/provider" "$dest/review"
 cp skills/private-preview/SKILL.md "$dest/skills/private-preview/"
-cp provider/cloudflare.js provider/setup.js provider/start.js provider/README.md "$dest/provider/"
+cp provider/pair.js provider/cloudflare.js provider/setup.js provider/start.js provider/README.md "$dest/provider/"
 cp review/sync.js review/provider.js review/README.md "$dest/review/"
 (cd "$dest" && npm ci --ignore-scripts --omit=dev --no-fund --no-audit)
 node -e 'require("node:fs").symlinkSync(process.argv[1],process.argv[2])' "$dest/cli.js" "$prefix/bin/preview"

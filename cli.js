@@ -233,7 +233,19 @@ async function mcp() {
 }
 const [op, name, ...rest] = process.argv.slice(2);
 try {
-  if (op === "managed" && name && !rest.length)
+  if (op === "pair") {
+    try {
+      if (rest.length !== 2) throw Error();
+      out(await (await import("./provider/pair.js")).pair(name, ...rest));
+    } catch {
+      out({
+        error: "PAIRING_FAILED",
+        check:
+          "Use an owner terminal at the Git root. Check host, service name, single loopback PID, private transport pin, device settings and existing device file.",
+      });
+      process.exitCode = 1;
+    }
+  } else if (op === "managed" && name && !rest.length)
     await (await import("./device.js")).managed(name);
   else if (op === "serve") await serve(name);
   else if (op === "start" && name === undefined)
