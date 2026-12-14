@@ -86,7 +86,7 @@ test(
 );
 
 test("managed URL requires current routing confirmation, ready transport and an unexpired lease", async () => {
-  const { managedStatus } = await import("./device.js");
+  const { managedStatus, leaseResult } = await import("./device.js");
   const pub = { host: "app.example.test", expires: 200, routed: true };
   const ack = { expires: 200, routed: true };
   const state = (healthy, response, now = 100000) =>
@@ -95,6 +95,16 @@ test("managed URL requires current routing confirmation, ready transport and an 
   assert.equal(active.state, "published");
   assert.equal(active.url, "https://app.example.test");
   assert.equal(active.remoteHealth, "unverified");
+  for (const op of ["get", "publish", "share", "update"]) {
+    assert.deepEqual(leaseResult(active, op, 170000, 169999), {
+      name: "app",
+      managed: true,
+      state: "throttled",
+      error: "MANAGED_429",
+      retryAt: new Date(170000).toISOString(),
+    });
+    assert.deepEqual(leaseResult(active, op, 170000, 170000), active);
+  }
   for (const result of [
     state(false, ack),
     state(true, { expires: 200 }),

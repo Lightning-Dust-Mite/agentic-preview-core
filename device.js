@@ -134,6 +134,21 @@ export function managedStatus(
   };
 }
 
+// A cached heartbeat cannot override a more recent redemption throttle.
+export function leaseResult(status, op, redeemAfter, now = Date.now()) {
+  if (now < redeemAfter) {
+    return {
+      name: status.name,
+      managed: true,
+      state: "throttled",
+      error: "MANAGED_429",
+      retryAt: new Date(redeemAfter).toISOString(),
+    };
+  }
+  if (!status.url && op !== "get") return { error: "UNROUTED" };
+  return status;
+}
+
 export async function managed(path) {
   const cfg = privateJSON(path, settings);
   const s = cfg.service;
@@ -259,8 +274,7 @@ export async function managed(path) {
       await stop();
       return { error: "UNAVAILABLE" };
     }
-    if (!status.url && op !== "get") return { error: "UNROUTED" };
-    return status;
+    return leaseResult(status, op, redeemAfter);
   }
 
   function stop() {
