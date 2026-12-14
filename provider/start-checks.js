@@ -24,7 +24,7 @@ import { promisify } from "node:util";
 
 test(
   "owner startup requires private setup, verified bytes and live child readiness",
-  { timeout: 45000 },
+  { timeout: 70000 },
   async (t) => {
     const home = mkdtempSync(join(tmpdir(), "p-"));
     const root = join(home, ".preview-local");
@@ -81,7 +81,7 @@ test(
         },
       ],
     });
-    // Intercept only the pinned binary read in the disposable CLI process.
+    // Intercept the fixture binary read and retain only the CLI’s own fork handle.
     // The monitor copies, executes, verifies and stops a real isolated child.
     const binary = "/usr/bin/cloudflared";
     const preload = join(home, "fixture.mjs");
@@ -96,6 +96,7 @@ if(token!==fs.readFileSync(${JSON.stringify(credential)},"utf8") || JSON.stringi
 const mode = () => fs.readFileSync(${JSON.stringify(marker)},"utf8");
 fs.writeFileSync(${JSON.stringify(started)},process.cwd());
 process.on("SIGTERM",()=>{
+ if(mode()==="stubborn")return;
  if(mode()!=="linger")process.exit(0);
  fs.writeFileSync(${JSON.stringify(draining)},"stopping");
  setInterval(()=>{if(fs.existsSync(${JSON.stringify(released)}))process.exit(0)},25);
@@ -109,6 +110,13 @@ require("node:http").createServer((req,res)=>{
     write(
       preload,
       `import fs from "node:fs"; import {syncBuiltinESMExports} from "node:module";
+import cp from "node:child_process";
+const original=cp.fork;
+cp.fork=(...args)=>{
+ const owner=original(...args);
+ process.once("SIGUSR2",()=>owner.kill("SIGKILL"));
+ return owner;
+};
 const read=fs.readFileSync;
 fs.readFileSync=(path,...args)=>path===${JSON.stringify(binary)}?Buffer.from(${JSON.stringify(script)}):read(path,...args);
 syncBuiltinESMExports();`,
@@ -157,10 +165,19 @@ syncBuiltinESMExports();`,
     mkdirSync(join(provider, "setup.lock"));
     assert.throws(() => acquire(provider), /SETUP_BUSY/);
     rmSync(join(provider, "setup.lock"), { recursive: true });
-    for (const mode of ["exit", "offline", "orphan", "shutdown"]) {
+    for (const mode of [
+      "exit",
+      "offline",
+      "orphan",
+      "supervisor",
+      "stubborn",
+      "shutdown",
+    ]) {
       write(marker, "connecting");
       child = spawn(process.execPath, args, opts);
-      const ended = once(child, "exit");
+      let stderr = "";
+      child.stderr.on("data", (d) => (stderr += d));
+      const ended = once(child, "close");
       const ready = once(child.stdout, "data");
       for (let i = 0; i < 100 && !existsSync(started); i++) await delay(50);
       assert.ok(existsSync(started));
@@ -187,6 +204,10 @@ syncBuiltinESMExports();`,
       if (mode === "orphan") {
         write(marker, "linger");
         child.kill("SIGKILL");
+      } else if (mode === "supervisor") child.kill("SIGUSR2");
+      else if (mode === "stubborn") {
+        write(marker, "stubborn");
+        child.kill("SIGTERM");
       } else if (mode === "shutdown") child.kill("SIGTERM");
       else write(marker, mode);
       const [code] = await ended;
@@ -194,9 +215,14 @@ syncBuiltinESMExports();`,
         code,
         mode === "orphan" ? null : mode === "shutdown" ? 0 : 1,
       );
-      if (mode === "orphan") {
-        for (let i = 0; i < 80 && !existsSync(draining); i++) await delay(25);
-        assert.ok(existsSync(draining));
+      assert.ok(!stderr.includes(token));
+      if (mode === "supervisor" || mode === "stubborn")
+        assert.match(stderr, /TUNNEL_EXIT_UNCONFIRMED/);
+      if (mode === "orphan" || mode === "supervisor") {
+        if (mode === "orphan") {
+          for (let i = 0; i < 80 && !existsSync(draining); i++) await delay(25);
+          assert.ok(existsSync(draining));
+        }
         // A replacement process cannot bind the origin during shutdown.
         const intruder = http.createServer();
         try {
@@ -206,7 +232,8 @@ syncBuiltinESMExports();`,
           });
         } finally {
           intruder.close();
-          write(released, "done");
+          if (mode === "supervisor") write(marker, "exit");
+          else write(released, "done");
         }
         // Wait for both the transport and inherited listener to close.
         for (const port of [48972, 48971]) {

@@ -50,8 +50,13 @@ export async function startTunnel(
   if (cancelled()) throw Error("CANCELLED");
   return supervise(server, executable, grant.token, cancelled);
 }
-export async function monitor(executable, credential, cancelled, launch) {
-  const root = mkdtempSync(join(tmpdir(), "preview-tunnel-"));
+export async function monitor(
+  executable,
+  credential,
+  cancelled,
+  launch,
+  root = mkdtempSync(join(tmpdir(), "preview-tunnel-")),
+) {
   const token = join(root, "token");
   const config = join(root, "config.yml");
   let child,
@@ -145,12 +150,19 @@ export async function supervise(server, executable, credential, cancelled) {
   const fd = server._handle?.fd;
   if (!server.listening || !Number.isInteger(fd) || fd < 3 || cancelled())
     throw Error("NO_GATEWAY");
-  const owner = fork(new URL("./tunnel-owner.js", import.meta.url), [], {
-    env: { PATH: "/usr/bin:/bin" },
-    execArgv: [],
-    serialization: "advanced",
-    stdio: ["ignore", "ignore", "ignore", "ipc", fd],
-  });
+  const root = mkdtempSync(join(tmpdir(), "preview-tunnel-"));
+  let owner;
+  try {
+    owner = fork(new URL("./tunnel-owner.js", import.meta.url), [], {
+      env: { PATH: "/usr/bin:/bin" },
+      execArgv: [],
+      serialization: "advanced",
+      stdio: ["ignore", "ignore", "ignore", "ipc", fd],
+    });
+  } catch (error) {
+    rmSync(root, { recursive: true, force: true });
+    throw error;
+  }
   let pending = Promise.withResolvers(),
     closing = false;
   const started = pending.promise;
@@ -163,7 +175,22 @@ export async function supervise(server, executable, credential, cancelled) {
     return ended.promise;
   }
   owner.on("error", stop);
-  function gone() {
+  let settled = false;
+  function gone(code, signal) {
+    if (settled) return;
+    settled = true;
+    if (signal || code !== 0) {
+      console.error("TUNNEL_EXIT_UNCONFIRMED");
+      process.exitCode = 1;
+    }
+    // The owner normally removed this directory. On a crash the parent
+    // must also clear any credential left before readiness.
+    try {
+      rmSync(root, { recursive: true, force: true });
+    } catch {
+      console.error("TUNNEL_CLEANUP_FAILED");
+      process.exitCode = 1;
+    }
     closing = true;
     pending?.resolve(false);
     ended.resolve();
@@ -192,7 +219,7 @@ export async function supervise(server, executable, credential, cancelled) {
     if (cancelled()) stop();
   }, 100);
   try {
-    send({ executable, credential });
+    send({ executable, credential, root });
     if (!(await started) || cancelled()) throw Error("TUNNEL_OFFLINE");
     return { ready, stop, exited: ended.promise };
   } catch (error) {

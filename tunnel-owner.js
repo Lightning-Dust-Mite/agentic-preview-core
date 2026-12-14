@@ -20,9 +20,21 @@ function reply(ok) {
       if (error) finish();
     });
 }
-process.once("message", async ({ executable, credential }) => {
+process.once("message", async ({ executable, credential, root }) => {
   try {
-    connection = await monitor(executable, credential, () => closed, spawn);
+    // Keep the port reserved even if this supervisor itself is killed.
+    // The child receives only a duplicate listener, never the IPC pipe.
+    connection = await monitor(
+      executable,
+      credential,
+      () => closed,
+      (file, args, opts) =>
+        spawn(file, args, {
+          ...opts,
+          stdio: ["ignore", "ignore", "ignore", 4],
+        }),
+      root,
+    );
     if (closed) return;
     process.on("message", async () => reply(await connection.ready()));
     reply(true);

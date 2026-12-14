@@ -79,3 +79,10 @@ Setup and startup share an OS lock in `setup.sqlite`. Keep this file in the
 private configuration directory. An older installation may also have a
 `setup.lock` directory. Do not run multiple installer versions concurrently
 or remove a lock while a connector or setup job may still be running.
+
+If the tunnel supervisor itself dies, the connector reports
+`TUNNEL_EXIT_UNCONFIRMED` and exits unsuccessfully. The verified tunnel
+process inherits a copy of the gateway listener as a final safeguard
+against port reuse. Check the device’s named tunnel connections in
+Cloudflare and disconnect that device before recovery. Never signal a
+process by port number or reuse a stale PID.
