@@ -1,0 +1,130 @@
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  mkdtempSync,
+  writeFileSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+} from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { setTimeout as sleep } from "node:timers/promises";
+import { identity } from "./registry.js";
+import { z } from "zod";
+
+// Owner-only choice. Neither an agent operation nor an API response can supply a command.
+export const transport = z.strictObject({
+  binary: z.enum([
+    "/usr/local/bin/cloudflared",
+    "/opt/homebrew/bin/cloudflared",
+    "/usr/bin/cloudflared",
+  ]),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/),
+});
+export async function startTunnel(
+  cfg,
+  publication,
+  lease,
+  call,
+  cancelled = () => false,
+) {
+  const { binary, sha256 } = transport.parse(cfg);
+  const executable = readFileSync(binary);
+  if (createHash("sha256").update(executable).digest("hex") !== sha256)
+    throw Error("BINARY_MISMATCH");
+  const grant = await call("tunnel", { id: publication.id, lease });
+  if (
+    grant.id !== publication.id ||
+    grant.host !== publication.host ||
+    !z.uuid().safeParse(grant.tunnelId).success ||
+    typeof grant.token !== "string" ||
+    !/^[A-Za-z0-9+/=_-]{32,4096}$/.test(grant.token)
+  )
+    throw Error("TUNNEL_DENIED");
+  if (cancelled()) throw Error("CANCELLED");
+  return monitor(executable, grant.token, cancelled, spawn);
+}
+export async function monitor(executable, credential, cancelled, launch) {
+  const root = mkdtempSync(join(tmpdir(), "preview-tunnel-"));
+  const token = join(root, "token");
+  const config = join(root, "config.yml");
+  let child,
+    closed = false;
+  let shutdown;
+  function stop() {
+    if (closed) return shutdown;
+    closed = true;
+    if (child?.pid && child.exitCode === null && child.signalCode === null) {
+      shutdown = new Promise((resolve) => {
+        const timeout = setTimeout(() => {
+          console.error("TUNNEL_EXIT_UNCONFIRMED");
+          process.exitCode = 1;
+          resolve();
+        }, 5000);
+        child.once("exit", () => {
+          clearTimeout(timeout);
+          resolve();
+        });
+      });
+      child.kill("SIGTERM");
+    }
+    rmSync(root, { recursive: true, force: true });
+    return shutdown;
+  }
+  try {
+    // Execute the exact bytes verified before the network round trip.
+    const binary = join(root, "cloudflared");
+    writeFileSync(binary, executable, { mode: 0o500, flag: "wx" });
+    writeFileSync(token, credential, { mode: 0o600, flag: "wx" });
+    writeFileSync(config, "{}\n", { mode: 0o600, flag: "wx" });
+    child = launch(
+      binary,
+      [
+        "tunnel",
+        "--config",
+        config,
+        "--no-autoupdate",
+        "--management-diagnostics=false",
+        "--metrics",
+        "127.0.0.1:48972",
+        "run",
+        "--token-file",
+        token,
+      ],
+      {
+        cwd: root,
+        env: { HOME: root, PATH: "/usr/bin:/bin" },
+        stdio: "ignore",
+      },
+    );
+    child.once("error", stop);
+    child.once("exit", stop);
+    async function ready() {
+      if (closed || !child.pid) return false;
+      try {
+        await identity({ root, pid: child.pid, port: 48972 });
+        const r = await fetch("http://127.0.0.1:48972/ready", {
+          redirect: "error",
+          signal: AbortSignal.timeout(1200),
+        });
+        await r.body?.cancel();
+        return !closed && r.status === 200;
+      } catch {
+        return false;
+      }
+    }
+    const deadline = Date.now() + 25000;
+    while (!closed && !cancelled() && Date.now() < deadline) {
+      if (await ready()) {
+        unlinkSync(token);
+        return { ready, stop };
+      }
+      await sleep(400);
+    }
+    throw Error("TUNNEL_OFFLINE");
+  } catch (e) {
+    await stop();
+    throw e;
+  }
+}

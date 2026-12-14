@@ -59,3 +59,13 @@ Ask either agent to “List approved previews in this worktree. Publish workshop
 ## Verify an evaluation archive
 
 Use a trusted copy of this checkout, Node 24, npm, Git, lsof, ps, shasum and an authenticated GitHub CLI with attestation support. Choose a successful [candidate run](https://github.com/Lightning-Dust-Mite/agentic-preview-core/actions/workflows/candidate.yml) and independently confirm its full commit on main. Run `bash scripts/install-verified.sh RUN_ID COMMIT_SHA` with those two values. The installer verifies the studio workflow identity, main branch, reviewed commit, hosted runner and archive digest before extraction. Artifacts expire after seven days. Signing verifies origin and integrity only. The development builds have no production service guarantee.
+
+### Managed connector integration tests
+
+Only an operator may start `preview managed /absolute/path/device.json`. Keep the 0600 file outside every worktree. It must include the management hostname in `management`, the separate `previewDomain`, the paired `device` UUID and `token`, the trusted ES256 SPKI PEM in `publicKey` and one approved `service` with name, branch, absolute root, PID, loopback port and duration in seconds. Use lower-case `pid`, `port` and `seconds` keys.
+
+An isolated operator can opt in to managed transport by adding `tunnel` with an installed `binary` path and its independently verified lowercase `sha256`. Supported paths are /usr/bin/cloudflared, /usr/local/bin/cloudflared and /opt/homebrew/bin/cloudflared. Trust the configured management service and its Cloudflare account before connecting. Cloudflare controls the remotely managed ingress. Use a dedicated restricted machine for testing. Never supply operator or account secrets to an agent.
+
+Without transport the device stays unrouted. With transport the connector verifies ownership of the loopback readiness listener on port 48972, removes its temporary credential after startup, and stops on readiness loss. Connected status alone cannot certify reviewer access. Use Ctrl-C to stop this session and request remote cleanup. If cleanup is unconfirmed, verify the device in the management account before retrying.
+
+The connector launches a private copy of the verified executable. The temporary directory must allow execution. Shutdown closes the local gateway and waits up to five seconds to confirm child exit. Treat TUNNEL_EXIT_UNCONFIRMED or abrupt parent termination as incomplete cleanup. Check the device in the control plane and revoke its credentials before reuse.
