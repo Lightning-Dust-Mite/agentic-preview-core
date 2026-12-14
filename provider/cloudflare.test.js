@@ -1,0 +1,240 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { randomUUID, randomBytes } from "node:crypto";
+import {
+  owner,
+  client,
+  journal,
+  preflight,
+  provision,
+  rollback,
+} from "./cloudflare.js";
+
+const c = owner.parse({
+  token: randomBytes(20).toString("hex"),
+  accountId: "1".repeat(32),
+  zoneId: "2".repeat(32),
+  zone: "example.test",
+  team: "dev",
+  device: "desktop",
+  services: ["one", "two"].map((name, i) => ({
+    name,
+    root: "/project",
+    host: name + ".example.test",
+    reviewers: [name + "@example.test"],
+    port: 3000 + i,
+    pid: 321 + i,
+    seconds: 90,
+  })),
+});
+
+function fixture() {
+  const db = new Map(),
+    calls = [];
+  const key = randomBytes(64).toString("base64");
+  async function api(path, method = "GET", body) {
+    calls.push({ path, method, body });
+    if (path === "/zones/" + c.zoneId)
+      return { name: c.zone, status: "active", account: { id: c.accountId } };
+    if (path.endsWith("/organizations"))
+      return { auth_domain: "dev.cloudflareaccess.com" };
+    if (path.includes("?")) return [];
+    if (path.endsWith("/token")) return key;
+    if (path.endsWith("/revoke_tokens")) return true;
+    if (method === "POST") {
+      const id = randomUUID();
+      db.set(path + "/" + id, {
+        ...body,
+        id,
+        status: "inactive",
+        app_count: 0,
+        aud: randomBytes(32).toString("hex"),
+      });
+      return { id };
+    }
+    if (method === "DELETE") return db.delete(path);
+    if (method === "PUT") db.set(path, body);
+    assert.ok(db.has(path));
+    return db.get(path);
+  }
+  return { api, calls, key, db };
+}
+
+test("owner rejects hosts outside the selected zone and predefined audiences", () => {
+  for (const change of [
+    { host: "a.other.test" },
+    { host: "x.a.example.test" },
+    { aud: "a".repeat(64) },
+    { reviewers: [] },
+    { port: 48971 },
+  ]) {
+    assert.equal(
+      owner.safeParse({ ...c, services: [{ ...c.services[0], ...change }] })
+        .success,
+      false,
+    );
+  }
+});
+test("dry run uses only reads, blocks existing DNS or Access", async () => {
+  const { api, calls } = fixture();
+  const r = await preflight(c, api);
+  assert.equal(r.resources.tunnel, 1);
+  assert.ok(calls.every((x) => x.method === "GET"));
+  for (const endpoint of ["dns_records", "access/apps"]) {
+    await assert.rejects(
+      preflight(c, (path) =>
+        path.includes(endpoint) ? [{ domain: "*.example.test" }] : api(path),
+      ),
+      /CONFLICT/,
+    );
+  }
+});
+test("two hosts, one device, separate Access audiences, DNS last, scoped rollback", async () => {
+  const { api, calls, key, db } = fixture();
+  const state = journal(c),
+    saved = [];
+  const save = (s) => saved.push(JSON.stringify(s));
+  let connector;
+  await provision(c, api, state, save, (config, token) => {
+    connector = config;
+    assert.equal(token, key);
+  });
+  assert.equal(state.resources.length, 7);
+  for (const secret of [key, c.token, "one@example.test"])
+    assert.ok(!saved.join("").includes(secret));
+  const creates = calls
+    .filter((x) => x.method === "POST")
+    .map((x) => x.path.split("/").at(-1));
+  assert.deepEqual(creates, [
+    "cfd_tunnel",
+    "policies",
+    "apps",
+    "policies",
+    "apps",
+    "dns_records",
+    "dns_records",
+  ]);
+  const rules = calls.find((x) => x.method === "PUT").body.config.ingress;
+  assert.equal(rules.length, 3);
+  assert.deepEqual(rules[2], { service: "http_status:404" });
+  for (const [i, s] of connector.services.entries()) {
+    assert.equal(rules[i].service, "http://127.0.0.1:48971");
+    assert.deepEqual(rules[i].originRequest.access, {
+      required: true,
+      teamName: c.team,
+      audTag: [s.aud],
+    });
+  }
+  assert.notEqual(connector.services[0].aud, connector.services[1].aud);
+  const tunnel = [...db.values()][0];
+  tunnel.status = "healthy";
+  await assert.rejects(rollback(c, api, state, save), /STOP_TUNNEL_FIRST/);
+  tunnel.status = "down";
+  await rollback(c, api, state, save);
+  assert.equal(state.resources.length, 0);
+  assert.equal(calls.filter((x) => x.path.endsWith("revoke_tokens")).length, 2);
+  assert.equal(calls.filter((x) => x.method === "DELETE").length, 7);
+});
+test("no DNS on policy drift, safe rollback of completed creates", async () => {
+  const { api, calls } = fixture(),
+    state = journal(c);
+  const changed = async (...args) => {
+    const r = await api(...args);
+    if (r?.decision) r.decision = "bypass";
+    return r;
+  };
+  await assert.rejects(
+    provision(
+      c,
+      changed,
+      state,
+      () => {},
+      () => {},
+    ),
+    /POLICY_MISMATCH/,
+  );
+  assert.ok(
+    !calls.some((x) => x.method === "POST" && x.path.endsWith("dns_records")),
+  );
+  await rollback(c, api, state, () => {});
+});
+test("lost creation response blocks destructive rollback", async () => {
+  const { api, calls } = fixture(),
+    state = journal(c);
+  const broken = (path, ...args) => {
+    if (path.endsWith("/apps")) throw Error("network");
+    return api(path, ...args);
+  };
+  await assert.rejects(
+    provision(
+      c,
+      broken,
+      state,
+      () => {},
+      () => {},
+    ),
+    /network/,
+  );
+  assert.equal(state.pending.type, "app");
+  await assert.rejects(
+    rollback(c, api, state, () => {}),
+    /CHECK_PENDING_CREATE/,
+  );
+  assert.ok(!calls.some((x) => x.method === "DELETE"));
+});
+test("API transport disallows redirects and incomplete list results", async () => {
+  const api = client(c.token, async (url, options) => {
+    assert.equal(new URL(url).origin, "https://api.cloudflare.com");
+    assert.equal(options.redirect, "error");
+    return Response.json({
+      success: true,
+      result: [],
+      result_info: { total_pages: 2 },
+    });
+  });
+  await assert.rejects(api("/test"), /INCOMPLETE_LIST/);
+});
+
+for (const [field, value] of [
+  ["http_only_cookie_attribute", false],
+  ["http_only_cookie_attribute", undefined],
+  ["session_duration", "24h"],
+  ["session_duration", undefined],
+]) {
+  test(
+    "reject Access readback with " +
+      field +
+      "=" +
+      value +
+      " before ingress or DNS",
+    async () => {
+      const { api, calls } = fixture(),
+        state = journal(c);
+      const drift = async (...args) => {
+        const result = await api(...args);
+        if (result?.type === "self_hosted")
+          return { ...result, [field]: value };
+        return result;
+      };
+      await assert.rejects(
+        provision(
+          c,
+          drift,
+          state,
+          () => {},
+          () => assert.fail("unexpected credentials"),
+        ),
+        /ACCESS_MISMATCH/,
+      );
+      assert.ok(
+        !calls.some(
+          (x) =>
+            x.method === "PUT" ||
+            (x.method === "POST" && x.path.endsWith("dns_records")),
+        ),
+      );
+      await rollback(c, api, state, () => {});
+      assert.equal(state.resources.length, 0);
+    },
+  );
+}
