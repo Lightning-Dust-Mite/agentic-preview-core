@@ -4,6 +4,7 @@ import { realpathSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import { z } from "zod";
 import {
+  currentBranch,
   checkDir,
   directory,
   domain,
@@ -54,14 +55,7 @@ export async function discover(name, processId) {
   id.parse(name);
   if (!/^[1-9]\d{0,8}$/.test(processId)) throw Error();
   const root = realpathSync(".");
-  const git = (...args) => run("/usr/bin/git", args);
-  if (
-    git("rev-parse", "--show-toplevel") !== root ||
-    /[\x00-\x1f\x7f]/.test(root)
-  )
-    throw Error();
-  const branch = git("symbolic-ref", "--short", "HEAD");
-  if (!/^[A-Za-z0-9_./-]{1,128}$/.test(branch)) throw Error();
+  const branch = await currentBranch(root);
   // Inspect only the owner's selected PID. Multiple listeners are ambiguous.
   const names = run("lsof", [
     "-anP",
@@ -131,7 +125,11 @@ export async function pair(host, name, pid) {
       " for 30 minutes.\n",
   );
   const binding = validate(await readBinding(), host);
-  if ((await identity(service)) !== generation) throw Error();
+  if (
+    (await identity({ ...service, pairedBranch: service.branch })) !==
+    generation
+  )
+    throw Error();
   writeFileSync(
     dest,
     JSON.stringify({ ...binding, service, tunnel, generation }),

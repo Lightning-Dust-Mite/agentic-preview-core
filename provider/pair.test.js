@@ -7,6 +7,7 @@ import { generateKeyPairSync, randomUUID, randomBytes } from "node:crypto";
 import { test } from "node:test";
 import http from "node:http";
 import { once } from "node:events";
+import { identity, register } from "../registry.js";
 import { discover, validate } from "./pair.js";
 
 test("owner pairing validates the pinned management host, key and exact dashboard fields", () => {
@@ -50,7 +51,20 @@ test("owner discovery only selects one loopback listener of the given process", 
   };
   const pid = String(process.pid);
   const port = await open();
-  assert.equal((await discover("app", pid)).service.port, port);
+  const { service } = await discover("app", pid);
+  assert.equal(service.port, port);
+  const bound = {
+    ...service,
+    pairedBranch: service.branch,
+    host: "test.example",
+    reviewers: ["owner@example.test"],
+  };
+  const route = await register(bound);
+  assert.equal((await route.action("publish")).state, "published");
+  execFileSync("git", ["symbolic-ref", "HEAD", "refs/heads/changed"]);
+  await assert.rejects(identity(bound), /WRONG_BRANCH/);
+  assert.equal(await route.owned(), false);
+  assert.equal(route.active(), false);
   await assert.rejects(discover("app", pid + ",1"));
   await open();
   await assert.rejects(discover("app", pid));

@@ -152,7 +152,10 @@ export function leaseResult(status, op, redeemAfter, now = Date.now()) {
 
 export async function managed(path) {
   const cfg = privateJSON(path, settings);
-  const s = cfg.service;
+  const s =
+    cfg.generation === undefined
+      ? cfg.service
+      : { ...cfg.service, pairedBranch: cfg.service.branch };
   if (realpathSync(s.root) !== s.root) throw Error("WORKTREE_MISMATCH");
   const key = await importSPKI(cfg.publicKey, "ES256");
   const startup = new AbortController();
