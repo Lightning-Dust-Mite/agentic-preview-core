@@ -1,0 +1,196 @@
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+
+export function requireRule(valid, reason = "INVALID_BINDING") {
+  if (!valid) throw Error(reason);
+}
+
+export function validateBinding(c) {
+  requireRule(["github", "gitlab"].includes(c.provider));
+  const parts = c.repo.split("/");
+  requireRule(
+    parts.length >= 2 &&
+      (c.provider === "gitlab" || parts.length === 2) &&
+      parts.every((x) => /^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(x)),
+  );
+  requireRule(
+    [c.projectId, c.number, c.botId].every(
+      (n) => Number.isSafeInteger(n) && n > 0,
+    ),
+  );
+  requireRule(
+    /^[a-z][a-z0-9-]{0,39}$/.test(c.name) &&
+      typeof c.branch === "string" &&
+      c.branch.length > 0 &&
+      !/[\s\x00-\x1f]/.test(c.branch),
+  );
+  requireRule(/^https:\/\/(?:[a-z0-9-]+\.)+[a-z]{2,63}$/.test(c.url));
+  requireRule(
+    typeof c.token === "string" && c.token.length >= 16 && !/\s/.test(c.token),
+  );
+}
+
+function equal(a, b) {
+  if (typeof b !== "string") return false;
+  const x = Buffer.from(a),
+    y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+}
+
+// A delivery can trigger reconciliation, never supply an authoritative SHA,
+// URL, route, repository, status or operation.
+export function verifyDelivery(c, headers, body, now = Date.now()) {
+  requireRule(
+    typeof c.secret === "string" && c.secret.length >= 32,
+    "NO_SIGNING_SECRET",
+  );
+  const gh = c.provider === "github";
+  if (gh) {
+    const mac = createHmac("sha256", c.secret).update(body).digest("hex");
+    requireRule(
+      equal("sha256=" + mac, headers["x-hub-signature-256"]),
+      "BAD_SIGNATURE",
+    );
+  } else {
+    const id = headers["webhook-id"],
+      time = headers["webhook-timestamp"];
+    requireRule(
+      /^[\w-]{1,128}$/.test(id ?? "") &&
+        /^\d{10}$/.test(time) &&
+        Math.abs(now / 1000 - Number(time)) <= 300,
+      "INVALID_DELIVERY",
+    );
+    requireRule(/^whsec_[A-Za-z0-9+/]+=*$/.test(c.secret), "NO_SIGNING_SECRET");
+    const key = Buffer.from(c.secret.slice(6), "base64");
+    requireRule(key.length >= 24, "NO_SIGNING_SECRET");
+    const mac = createHmac("sha256", key)
+      .update(id + "." + time + ".")
+      .update(body)
+      .digest("base64");
+    requireRule(
+      (headers["webhook-signature"] ?? "")
+        .split(" ")
+        .some((s) => equal("v1," + mac, s)),
+      "BAD_SIGNATURE",
+    );
+  }
+  const event = JSON.parse(body.toString("utf8"));
+  requireRule(
+    gh
+      ? headers["x-github-event"] === "pull_request" &&
+          event.repository?.id === c.projectId &&
+          event.repository.full_name === c.repo &&
+          event.pull_request?.number === c.number
+      : event.object_kind === "merge_request" &&
+          event.project?.id === c.projectId &&
+          event.project.path_with_namespace === c.repo &&
+          event.object_attributes?.iid === c.number,
+    "UNRELATED_EVENT",
+  );
+  // GitHub's delivery ID is unsigned. Deduplicate the signed bytes instead.
+  return createHash("sha256").update(body).digest("hex");
+}
+
+export function provider(c, send = fetch) {
+  validateBinding(c);
+  const gh = c.provider === "github";
+  const base = gh
+    ? "https://api.github.com/repos/" + c.repo
+    : "https://gitlab.com/api/v4/projects/" + c.projectId;
+  const requestPath = gh ? "/pulls/" + c.number : "/merge_requests/" + c.number;
+  const comments = gh
+    ? "/issues/" + c.number + "/comments"
+    : requestPath + "/notes";
+  const marker =
+    "<!-- preview:" + c.provider + ":" + c.projectId + ":" + c.number + " -->";
+  async function request(path, method = "GET", body) {
+    const response = await send(base + path, {
+      method,
+      redirect: "error",
+      signal: AbortSignal.timeout(10000),
+      headers: {
+        "Content-Type": "application/json",
+        ...(gh
+          ? {
+              Authorization: "Bearer " + c.token,
+              Accept: "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2026-03-10",
+            }
+          : { "PRIVATE-TOKEN": c.token }),
+      },
+      body: body === undefined ? undefined : JSON.stringify({ body }),
+    });
+    requireRule(response.ok, "PROVIDER_" + response.status);
+    return response.json();
+  }
+  async function read() {
+    const r = await request(requestPath);
+    requireRule(
+      gh
+        ? r.number === c.number &&
+            r.base?.repo?.id === c.projectId &&
+            r.base.repo.full_name === c.repo
+        : r.iid === c.number && r.target_project_id === c.projectId,
+      "UNRELATED_REQUEST",
+    );
+    const closed = gh
+      ? r.state === "closed"
+      : ["closed", "merged"].includes(r.state);
+    requireRule(
+      closed || r.state === (gh ? "open" : "opened"),
+      "UNKNOWN_STATE",
+    );
+    if (closed) return { closed };
+    const allowed = gh
+      ? r.head?.repo?.id === c.projectId && r.head.ref === c.branch
+      : r.source_project_id === c.projectId && r.source_branch === c.branch;
+    requireRule(allowed, "FORK_OR_BRANCH_MISMATCH");
+    const head = gh ? r.head.sha : r.sha;
+    requireRule(/^[a-f0-9]{40}$/.test(head), "BAD_HEAD");
+    return { closed, head };
+  }
+  async function upsert(message) {
+    const body = marker + "\n" + message;
+    let own;
+    for (let page = 1; page <= 20; page++) {
+      const list = await request(
+        comments +
+          "?per_page=100&page=" +
+          page +
+          (gh ? "" : "&order_by=created_at&sort=asc"),
+      );
+      requireRule(Array.isArray(list), "BAD_COMMENTS");
+      for (const item of list) {
+        if (
+          (gh ? item.user : item.author)?.id !== c.botId ||
+          !item.body?.startsWith(marker + "\n")
+        )
+          continue;
+        requireRule(
+          !own && Number.isSafeInteger(item.id) && item.id > 0,
+          "COMMENT_CONFLICT",
+        );
+        own = item;
+      }
+      if (list.length < 100) break;
+      requireRule(page < 20, "COMMENT_PAGE_LIMIT");
+    }
+    if (own?.body === body) return own.id;
+    const path = own
+      ? (gh ? "/issues/comments/" : comments + "/") + own.id
+      : comments;
+    const updated = await request(
+      path,
+      own ? (gh ? "PATCH" : "PUT") : "POST",
+      body,
+    );
+    requireRule(
+      (gh ? updated.user : updated.author)?.id === c.botId &&
+        updated.body === body &&
+        Number.isSafeInteger(updated.id) &&
+        (!own || updated.id === own.id),
+      "UNCONFIRMED_COMMENT",
+    );
+    return updated.id;
+  }
+  return { read, upsert };
+}

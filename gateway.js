@@ -1,0 +1,182 @@
+import { upgrade } from "./websocket.js";
+import http from "node:http";
+import net from "node:net";
+import { createRemoteJWKSet, jwtVerify } from "jose";
+import { once } from "node:events";
+export function access(team, keys) {
+  const issuer = "https://" + team + ".cloudflareaccess.com";
+  keys ??= createRemoteJWKSet(new URL(issuer + "/cdn-cgi/access/certs"));
+  return async (token, service, issuedAfter = 0) => {
+    const { payload } = await jwtVerify(token, keys, {
+      issuer,
+      audience: service.aud,
+      algorithms: ["RS256"],
+      requiredClaims: ["exp", "iat", "sub", "email"],
+    });
+    if (
+      !Number.isInteger(payload.iat) ||
+      payload.iat < issuedAfter ||
+      payload.iat > Date.now() / 1000 + 5 ||
+      !service.reviewers.includes(payload.email)
+    )
+      throw Error("DENIED");
+    return payload.exp * 1000;
+  };
+}
+const allow = [
+  "accept",
+  "accept-language",
+  "content-type",
+  "content-length",
+  "range",
+  "if-none-match",
+  "last-event-id",
+];
+const responses = [
+  "content-type",
+  "content-length",
+  "content-range",
+  "etag",
+  "last-modified",
+  "accept-ranges",
+  "content-encoding",
+];
+const pick = (headers, keys) =>
+  Object.fromEntries(
+    keys.filter((k) => headers[k] != null).map((k) => [k, headers[k]]),
+  );
+export function gateway(routes, verify, managed) {
+  async function serve(req, res) {
+    const reject = (code) => {
+      if (res.headersSent) return res.destroy();
+      res.writeHead(code, { "cache-control": "no-store", connection: "close" });
+      res.end();
+    };
+    const h = req.headers;
+    const route = routes.find((r) => r.service.host === h.host);
+    if (!route || !route.active() || req.headersDistinct.host?.length !== 1)
+      return reject(404);
+    const { service: s } = route;
+    if (
+      !["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].includes(req.method) ||
+      !/^\/(?!\/)/.test(req.url) ||
+      /[\\#]/.test(req.url) ||
+      /%(?:2f|5c|00|0d|0a|25)/i.test(req.url) ||
+      /(?:^|\/)(?:\.|%2e){1,2}(?:\/|\?|$)/i.test(req.url)
+    )
+      return reject(400);
+    if (
+      (h.origin || !["GET", "HEAD"].includes(req.method)) &&
+      h.origin !== "https://" + s.host
+    )
+      return reject(403);
+    if (h["transfer-encoding"] || Number(h["content-length"] || 0) > 2 ** 20)
+      return reject(413);
+    if (route.connections.size >= 32) return reject(429);
+    const epoch = route.epoch();
+    let until,
+      budget = Infinity;
+    try {
+      if (managed)
+        ({ until, budget } = await managed(h["x-preview-grant"], req));
+      else
+        until = await verify(
+          h["cf-access-jwt-assertion"],
+          s,
+          route.issuedAfter(),
+        );
+    } catch {
+      return reject(403);
+    }
+    if (route.connections.size >= 32) return reject(429);
+    if (epoch !== route.epoch() || !route.active() || !(until > Date.now()))
+      return reject(403);
+    const peer = req.socket;
+    if (peer.destroyed) return;
+    route.connections.add(peer);
+    let upstream;
+    const timer = setTimeout(
+      () => peer.destroy(),
+      Math.min(until - Date.now(), 60000),
+    );
+    peer.once("close", () => {
+      clearTimeout(timer);
+      route.connections.delete(peer);
+      upstream?.destroy();
+    });
+    res.setHeader("cache-control", "no-store");
+    res.setHeader("x-content-type-options", "nosniff");
+    res.setHeader("referrer-policy", "no-referrer");
+    res.setHeader(
+      "content-security-policy",
+      "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-src 'none'; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; worker-src 'none'; base-uri 'self'; form-action 'self'",
+    );
+    res.setHeader("connection", "close");
+    if (route.render) return route.render(req, res);
+    // Check ownership after the socket connects, before sending application bytes.
+    upstream = net.connect({ host: "127.0.0.1", port: s.port });
+    upstream.on("error", () => reject(503));
+    try {
+      await once(upstream, "connect");
+    } catch {
+      return;
+    }
+    if (
+      !(await route.owned()) ||
+      !route.active() ||
+      peer.destroyed ||
+      until <= Date.now()
+    ) {
+      upstream.destroy();
+      return reject(503);
+    }
+    const proxy = http.request(
+      {
+        host: "127.0.0.1",
+        port: s.port,
+        path: req.url,
+        method: req.method,
+        headers: { ...pick(h, allow), connection: "close" },
+        createConnection: () => upstream,
+      },
+      (r) => {
+        res.writeHead(r.statusCode, {
+          ...pick(r.headers, responses),
+        });
+        r.on("error", () => peer.destroy());
+        r.on("data", (chunk) => {
+          if (chunk.length > budget) {
+            peer.destroy();
+            r.destroy();
+            return;
+          }
+          budget -= chunk.length;
+          if (!res.write(chunk)) {
+            r.pause();
+            res.once("drain", () => r.resume());
+          }
+        });
+        r.on("end", () => res.end());
+      },
+    );
+    proxy.on("error", () => reject(503));
+    proxy.on("upgrade", (_, socket) => {
+      socket.destroy();
+      reject(502);
+    });
+    req.pipe(proxy);
+  }
+  const server = http.createServer(
+    { requestTimeout: 15000, headersTimeout: 5000 },
+    (req, res) => serve(req, res).catch(() => res.destroy()),
+  );
+  server.maxConnections = 64;
+  server.maxRequestsPerSocket = 1;
+  server.on("connect", (_, socket) => socket.destroy());
+  server.on("upgrade", (req, socket, head) => {
+    socket.on("error", () => socket.destroy());
+    if (managed) return socket.destroy();
+    upgrade(routes, verify, req, socket, head).catch(() => socket.destroy());
+  });
+  return server;
+}

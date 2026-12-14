@@ -1,0 +1,134 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { once } from "node:events";
+import http from "node:http";
+import { generateKeyPair, SignJWT } from "jose";
+import { register, config } from "./registry.js";
+import { gateway, access } from "./gateway.js";
+async function listen(t, server) {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  return server.address().port;
+}
+test("real sockets, separate audiences, process pinning and selective cleanup", async (t) => {
+  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const team = "test";
+  const issuer = "https://test.cloudflareaccess.com";
+  const email = "review@example.org";
+  const sign = (aud, who = email, exp = "1h") =>
+    new SignJWT({ email: who })
+      .setProtectedHeader({ alg: "RS256" })
+      .setIssuer(issuer)
+      .setAudience(aud)
+      .setIssuedAt()
+      .setExpirationTime(exp)
+      .setSubject("1")
+      .sign(privateKey);
+  let count = 0;
+  async function app(name) {
+    const port = await listen(
+      t,
+      http.createServer((req, res) => {
+        count++;
+        res.setHeader("Set-Cookie", "bad=1");
+        res.end(JSON.stringify([name, req.url, Object.keys(req.headers)]));
+      }),
+    );
+    return {
+      name,
+      host: name + ".example.org",
+      root: process.cwd(),
+      pid: process.pid,
+      port,
+      seconds: 180,
+      aud: name.repeat(64),
+      reviewers: [email],
+    };
+  }
+  const a = await app("a"),
+    b = await app("b");
+  config.parse({ team, services: [a, b] });
+  assert.throws(() =>
+    config.parse({ team, services: [a, { ...b, aud: a.aud }] }),
+  );
+  await assert.rejects(register({ ...a, pid: 1 }));
+  await assert.rejects(register({ ...a, root: "/" }));
+  const first = await register(a),
+    second = await register(b);
+  const port = await listen(
+    t,
+    gateway([first, second], access(team, publicKey)),
+  );
+  const token = await sign(a.aud);
+  function request(host = a.host, jwt = token, path = "/app", extra = {}) {
+    return new Promise((resolve, reject) => {
+      http
+        .get(
+          {
+            hostname: "127.0.0.1",
+            port,
+            path,
+            headers: {
+              host,
+              "cf-access-jwt-assertion": jwt,
+              cookie: "private",
+              authorization: "private",
+              ...extra,
+            },
+          },
+          (res) => {
+            let data = "";
+            res.on("data", (b) => (data += b));
+            res.on("end", () => resolve([res.statusCode, data, res.headers]));
+          },
+        )
+        .on("error", reject);
+    });
+  }
+  assert.equal((await request())[0], 404);
+  const start = await first.action("publish");
+  assert.deepEqual(await first.action("publish"), start);
+  await second.action("publish");
+  for (const [expected, ...args] of [
+    [404, "other.example.org"],
+    [403, b.host],
+    [403, a.host, "bad"],
+    [403, a.host, await sign(a.aud, "stranger@example.org")],
+    [403, a.host, await sign(a.aud, email, "-1h")],
+    [400, a.host, token, "//example.org"],
+    [400, a.host, token, "/%2e%2e/file"],
+    [403, a.host, token, "/", { origin: "https://b.example.org" }],
+  ]) {
+    assert.equal((await request(...args))[0], expected);
+  }
+  assert.equal(count, 0);
+  const [status, data, headers] = await request();
+  assert.equal(status, 200);
+  assert.deepEqual(JSON.parse(data), ["a", "/app", ["connection", "host"]]);
+  assert.equal(headers["set-cookie"], undefined);
+  await first.action("stop");
+  assert.equal((await request())[0], 404);
+  assert.equal((await request(b.host, await sign(b.aud)))[0], 200);
+  second.stop();
+});
+test("stop wins against a pending publication and removal prevents reopening", async (t) => {
+  const port = await listen(t, http.createServer());
+  const route = await register({
+    name: "demo",
+    root: process.cwd(),
+    pid: process.pid,
+    seconds: 30,
+    reviewers: ["test@example.org"],
+    port,
+  });
+  const pending = route.action("publish");
+  route.stop();
+  assert.equal((await pending).error, "CANCELLED");
+  assert.equal(route.active(), false);
+  route.restrict([]);
+  assert.equal((await route.action("publish")).error, "NOT_AUTHORIZED");
+});

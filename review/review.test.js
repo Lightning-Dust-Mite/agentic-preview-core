@@ -1,0 +1,297 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHmac, randomBytes } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { provider, verifyDelivery } from "./provider.js";
+import { reconcile, transaction } from "./sync.js";
+
+const id = 37,
+  botId = 123,
+  number = 2,
+  repo = "owner/test",
+  branch = "topic",
+  sha = "a".repeat(40);
+const c = {
+  provider: "github",
+  projectId: id,
+  repo,
+  botId,
+  number,
+  branch,
+  name: "first",
+  root: "/project",
+  url: "https://a.example.test",
+  token: randomBytes(32).toString("hex"),
+};
+const active = {
+  kind: "live-worktree",
+  state: "published",
+  url: c.url,
+  expires: new Date(Date.now() + 60000).toISOString(),
+};
+for (const platform of ["github", "gitlab"]) {
+  const gh = platform === "github";
+  const config = { ...c, provider: platform };
+  const project = { id, full_name: repo, path_with_namespace: repo };
+  test(platform + " signed delivery and invalid payloads", () => {
+    const key = randomBytes(32);
+    const secret = gh ? key.toString("hex") : "whsec_" + key.toString("base64");
+    const body = Buffer.from(
+      JSON.stringify(
+        gh
+          ? { repository: project, pull_request: { number } }
+          : {
+              project,
+              object_kind: "merge_request",
+              object_attributes: { iid: number },
+            },
+      ),
+    );
+    const now = Date.now(),
+      time = String(Math.floor(now / 1000));
+    const headers = gh
+      ? {
+          "x-github-event": "pull_request",
+          "x-hub-signature-256":
+            "sha256=" + createHmac("sha256", secret).update(body).digest("hex"),
+        }
+      : {
+          "webhook-id": "msg-test",
+          "webhook-timestamp": time,
+          "webhook-signature":
+            "v1," +
+            createHmac("sha256", key)
+              .update("msg-test." + time + ".")
+              .update(body)
+              .digest("base64"),
+        };
+    const binding = { ...config, secret };
+    const digest = verifyDelivery(binding, headers, body, now);
+    assert.equal(digest.length, 64);
+    assert.throws(
+      () =>
+        verifyDelivery(
+          binding,
+          headers,
+          Buffer.concat([body, Buffer.from(" ")]),
+          now,
+        ),
+      /BAD_SIGNATURE/,
+    );
+    assert.throws(
+      () => verifyDelivery({ ...binding, projectId: 99 }, headers, body, now),
+      /UNRELATED/,
+    );
+    if (!gh)
+      assert.throws(
+        () => verifyDelivery(binding, headers, body, now + 301000),
+        /INVALID_DELIVERY/,
+      );
+    else
+      assert.equal(
+        verifyDelivery(
+          binding,
+          { ...headers, "x-github-delivery": "changed" },
+          body,
+        ),
+        digest,
+      );
+  });
+  test(
+    platform +
+      " only updates bot note, invalidates stale tree, suspends on closure",
+    async () => {
+      let remote = gh
+        ? {
+            number,
+            state: "open",
+            base: { repo: project },
+            head: { repo: project, ref: branch, sha },
+          }
+        : {
+            iid: number,
+            target_project_id: id,
+            source_project_id: id,
+            state: "opened",
+            source_branch: branch,
+            sha,
+          };
+      const author = gh ? "user" : "author";
+      const items = [
+        {
+          id: 3,
+          [author]: { id: 999 },
+          body: "<!-- preview:" + platform + ":37:2 -->\nspoof",
+        },
+      ];
+      const calls = [];
+      const send = async (url, options) => {
+        const u = new URL(url);
+        assert.equal(
+          u.origin,
+          gh ? "https://api.github.com" : "https://gitlab.com",
+        );
+        assert.equal(options.redirect, "error");
+        const prefix = gh ? "/repos/owner/test/" : "/api/v4/projects/37/";
+        const review = prefix + (gh ? "pulls/2" : "merge_requests/2");
+        const comments =
+          prefix + (gh ? "issues/2/comments" : "merge_requests/2/notes");
+        if (u.pathname === review) return Response.json(remote);
+        if (options.method === "GET") {
+          assert.equal(u.pathname, comments);
+          return Response.json(items);
+        }
+        calls.push(options.method);
+        if (options.method === "POST") {
+          assert.equal(u.pathname, comments);
+          items.push({ id: 4, [author]: { id: botId } });
+        } else
+          assert.equal(
+            u.pathname,
+            gh ? prefix + "issues/comments/4" : comments + "/4",
+          );
+        items[1].body = JSON.parse(options.body).body;
+        return Response.json(items[1]);
+      };
+      const api = provider(config, send);
+      let suspensions = 0,
+        svc = active;
+      const sync = () =>
+        reconcile(
+          config,
+          api,
+          (cfg, op) => {
+            assert.equal(cfg.name, "first");
+            if (op === "get") return svc;
+            assert.equal(op, "suspend");
+            suspensions++;
+            return { state: "suspended" };
+          },
+          () => ({ head: sha, branch }),
+        );
+      await sync();
+      await sync();
+      assert.match(items[1].body, /Mutable worktree/);
+      assert.deepEqual(calls, ["POST"]);
+      svc = { ...active, kind: "git-tree", revision: sha };
+      await sync();
+      assert.match(items[1].body, /Committed static snapshot/);
+      if (gh) remote.head.sha = "b".repeat(40);
+      else remote.sha = "b".repeat(40);
+      assert.equal((await sync()).state, "stale");
+      assert.ok(!items[1].body.includes(c.url));
+      remote.state = gh ? "closed" : "merged";
+      await sync();
+      assert.equal(suspensions, 2);
+      assert.equal(items.length, 2);
+      assert.deepEqual(calls, ["POST", ...Array(3).fill(gh ? "PATCH" : "PUT")]);
+      remote.state = gh ? "open" : "opened";
+      if (gh) remote.head.repo = { id: 999 };
+      else remote.source_project_id = 999;
+      await assert.rejects(sync, /FORK/);
+    },
+  );
+}
+test("SQLite forbids replay and cross-review cleanup, allows retry after failure", async () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    const ok = () => 42;
+    await assert.rejects(
+      transaction(db, c, "first", () => {
+        throw Error("offline");
+      }),
+      /offline/,
+    );
+    assert.equal(await transaction(db, c, "first", ok), 42);
+    await assert.rejects(transaction(db, c, "first", ok), /REPLAY/);
+    await assert.rejects(
+      transaction(db, { ...c, number: 99 }, "next", ok),
+      /CONFLICT/,
+    );
+    assert.equal(
+      await transaction(
+        db,
+        { ...c, number: 99, root: "/other", url: "https://b.example.test" },
+        "next",
+        ok,
+      ),
+      42,
+    );
+  } finally {
+    db.close();
+  }
+});
+test("real parallel Git worktrees use their own branch and checkout", async (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "preview-review-")));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const git = (...args) =>
+    execFileSync("/usr/bin/git", args, {
+      cwd: base,
+      env: {
+        PATH: "/usr/bin:/bin",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+      },
+      stdio: "pipe",
+    });
+  git("init", "-b", branch);
+  git(
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.invalid",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "fixture",
+  );
+  git("remote", "add", "origin", "git@github.com:owner/test.git");
+  const other = join(base, "other");
+  git("worktree", "add", "-b", "other", other);
+  const suspended = [];
+  const api = {
+    read: async () => ({ closed: false, head: sha }),
+    upsert: async () => 5,
+  };
+  const local = (config, op) => {
+    if (op === "get") return { ...active, url: config.url };
+    assert.equal(op, "suspend");
+    suspended.push(config.root);
+    return { state: "suspended" };
+  };
+  const first = { ...c, root: base },
+    second = {
+      ...c,
+      root: other,
+      branch: "other",
+      url: "https://b.example.test",
+    };
+  for (const cfg of [first, second])
+    assert.equal((await reconcile(cfg, api, local)).state, "live-worktree");
+  assert.equal(
+    (await reconcile({ ...second, branch }, api, local)).state,
+    "stale",
+  );
+  assert.deepEqual(suspended, [other]);
+});
+
+test("never reports closure when the connector only stopped or went offline", async () => {
+  const api = {
+    read: async () => ({ closed: true }),
+    upsert: () => assert.fail("unconfirmed closure"),
+  };
+  for (const state of ["stopped", "offline", "published"]) {
+    await assert.rejects(
+      reconcile(c, api, (_, op) => {
+        if (op === "get") return active;
+        assert.equal(op, "suspend");
+        return { state };
+      }),
+      /SUSPEND_FAILED/,
+    );
+  }
+});

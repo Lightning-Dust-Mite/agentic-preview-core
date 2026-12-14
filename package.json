@@ -1,0 +1,30 @@
+{
+  "name": "preview-local-development",
+  "private": true,
+  "version": "0.1.0-dev",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "preview": "cli.js"
+  },
+  "scripts": {
+    "test": "node --test",
+    "check": "prettier --check '**/*.js'"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "jose": "6.3.1",
+    "ws": "8.23.2",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "prettier": "3.10.3"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lightning-Dust-Mite/agentic-preview-core.git"
+  }
+}

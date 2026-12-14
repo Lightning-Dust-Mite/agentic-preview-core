@@ -1,1 +1,57 @@
-# agentic-preview-core
+# Private frontend previews · development build
+
+Give a reviewer a short-lived link to an approved app on your computer. Agents can publish, update and stop a named preview from its worktree. A live preview changes with your files. For a static review, pin a committed directory to a full Git object ID.
+
+**Local testing only.** No public release or verified hosted endpoint exists. Remote authentication, Cloudflare resource cleanup, platform coverage, security review and distribution signing remain open. The self-hosted path needs no managed account. No usage telemetry is sent to the studio.
+
+Licensed under [Apache 2.0](LICENSE). The [studio repository](https://github.com/Lightning-Dust-Mite/agentic-preview-core) uses a temporary project name.
+
+## Try a trusted checkout
+
+Use Node 24, npm, Git, ps and lsof on a disposable developer machine. Current smoke coverage is macOS Intel. Linux and Apple silicon still need independent installation checks. Windows is unsupported. Keep agent access limited to the app worktree and the preview tools. Code running with the operator's full account permissions can modify configuration, binaries and credentials. Use an OS sandbox and a trusted connector installation.
+
+```sh
+npm ci --ignore-scripts
+npm test
+./install.sh
+export PATH="$HOME/.local/bin:$PATH"
+preview list
+```
+
+Run tests without a connector listening on 127.0.0.1 port 48971. The installer copies runtime files from the current directory. Use a clean trusted checkout or verified source archive. It installs locked runtime dependencies in a new private directory and refuses to overwrite files. A list outside an authorized worktree returns NO_CONNECTOR_FOR_WORKTREE.
+
+## Connect a test app
+
+1. Follow the [Cloudflare setup guide](provider/README.md). Start with the dry run. The operator controls an isolated domain, Access identity policy, one tunnel for the device and per-service hostnames. Keep private configuration outside all worktrees.
+2. Start the connector and cloudflared in separate owner terminals. The connector accepts IPv4 loopback listeners bound only to 127.0.0.1. The named PID, user, working directory and process start must match. On restart the owner must recheck the application identity and refresh a changed PID. Nothing is published automatically.
+3. From the configured worktree root, run the commands below. Replace workshop with the approved name. Verify the returned URL from another network as the intended reviewer. A published local mapping alone gives no remote availability guarantee.
+
+```sh
+preview doctor
+preview publish workshop
+preview update workshop
+preview share workshop
+preview get workshop
+preview stop workshop
+```
+
+Update keeps the same active URL and expiry. Share returns that URL with existing access only. Stop interrupts connected requests. To remove access immediately stop the preview, revoke at Access and update the owner configuration. A SIGHUP to the exact connector PID rereads reviewer lists and stops affected routes. It can only narrow access. Re-provision for additions. A previous token cannot reopen a stopped route until a fresh login. Restarting the connector loses in-memory revocation history, so revoke upstream too. Keep Access applications and audiences unique per service. Remove Cloudflare resources using the provider rollback procedure.
+
+## Agent setup
+
+Use the installed skill under ~/.local/share/preview/skills/private-preview in your selected client. Register the same stdio server from the authorized root. Use one of these commands with the preview binary on PATH.
+
+```sh
+codex mcp add preview -- preview mcp
+claude mcp add --scope local preview -- preview mcp
+```
+
+Ask either agent to “List approved previews in this worktree. Publish workshop, report remote health separately, then stop it when I finish.” Approve only the necessary local tool calls. A sandbox may block the connector socket. Do not weaken sandbox permissions or grant a general shell to work around that. The tools have no API to add a host, port, reviewer, worktree or credential.
+
+## Boundaries
+
+- HTTP requests have a 1 MiB body limit. Cookies, authorization, redirects and most headers are deliberately not forwarded. Same-origin resources and external script files work best. Avoid applications needing authenticated upstream state, third-party embeds or service workers. Connections close within 60 seconds. Expect reconnects for SSE.
+- Self-hosted WebSockets require an exact optional websocketPath on a live service, same origin, a fresh Access assertion and at most 1 MiB per message. No arbitrary TCP, query-string HMR endpoints or managed WebSockets. Verify your framework before relying on hot reload.
+- [Git review](review/README.md) is experimental. Replace the live port and pid with revision and folder to serve a committed static folder. Only web assets are read, with a limit of 1,000 files, 8 MiB per blob and 64 MiB total. Symlinks fail closed. No build commands run. The review helper suspends stale or closed routes across connector restarts. Use a newly approved audience for any replacement.
+- Managed device support is for isolated integration testing. A control-plane allocation can remain unrouted. There is no public endpoint, billing or production service.
+- Uninstall with the trusted checkout's uninstall.sh after stopping sessions and completing provider rollback. It preserves operator configuration and credentials. Remove client registrations with their own MCP tools.

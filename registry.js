@@ -1,0 +1,199 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import {
+  realpathSync,
+  openSync,
+  closeSync,
+  constants,
+  fstatSync,
+  readFileSync,
+} from "node:fs";
+import { createHash } from "node:crypto";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
+const exec = promisify(execFile);
+import { snapshot } from "./snapshot.js";
+const loopback = "127.0.0.1";
+export const id = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/);
+export const domain = z
+  .string()
+  .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/)
+  .max(253);
+const base = z.strictObject({
+  name: id,
+  host: domain,
+  aud: z.string().regex(/^[a-f0-9]{64}$/),
+  reviewers: z.array(z.email()).min(1),
+  root: z.string().startsWith("/"),
+  seconds: z.int().min(1).max(86400),
+});
+export const config = z
+  .strictObject({
+    team: id,
+    services: z
+      .array(
+        z.union([
+          base.extend({
+            port: z
+              .int()
+              .min(1024)
+              .max(65535)
+              .refine((p) => p !== 48971),
+            pid: z.int().positive(),
+            websocketPath: z
+              .string()
+              .regex(/^\/[a-zA-Z0-9_/-]{0,128}$/)
+              .refine((x) => !x.includes("//"))
+              .optional(),
+          }),
+          base.extend({
+            revision: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+            folder: id,
+          }),
+        ]),
+      )
+      .min(1),
+  })
+  .refine(({ services: s }) =>
+    ["host", "aud", "port", "name"].every((k) => {
+      const assigned = s.map((x) => x[k]).filter((x) => x !== undefined);
+      return new Set(assigned).size === assigned.length;
+    }),
+  );
+export function privateJSON(path, schema) {
+  const fd = openSync(
+    path,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
+  try {
+    const st = fstatSync(fd);
+    if (
+      !st.isFile() ||
+      st.size > 1048576 ||
+      st.uid !== process.getuid() ||
+      st.mode & 0o077
+    )
+      throw Error("PRIVATE_FILE_REQUIRED");
+    return schema.parse(JSON.parse(readFileSync(fd, "utf8")));
+  } finally {
+    closeSync(fd);
+  }
+}
+export const directory = join(homedir(), ".preview-local");
+export function socketPath(root) {
+  return join(
+    directory,
+    createHash("sha256").update(realpathSync(root)).digest("hex").slice(0, 24) +
+      ".sock",
+  );
+}
+async function run(file, args) {
+  return (
+    await exec(file, args, {
+      timeout: 2000,
+      env: { PATH: "/usr/bin:/bin:/usr/sbin", LC_ALL: "C" },
+    })
+  ).stdout.trim();
+}
+// Pin the process generation and its working directory, not just the port.
+export async function identity({ root, port, pid }) {
+  const listener = await run("lsof", [
+    "-nP",
+    "-iTCP:" + port,
+    "-sTCP:LISTEN",
+    "-Fpun",
+  ]);
+  const owner = await run("lsof", [
+    "-a",
+    "-p",
+    String(pid),
+    "-d",
+    "cwd",
+    "-Fn",
+  ]);
+  const fields = listener.split("\n").filter((x) => /^[pun]/.test(x));
+  if (
+    fields.join("\n") !==
+      ["p" + pid, "u" + process.getuid(), "n" + loopback + ":" + port].join(
+        "\n",
+      ) ||
+    !owner.split("\n").includes("n" + realpathSync(root))
+  )
+    throw Error("OWNER_MISMATCH");
+  return run("ps", ["-p", String(pid), "-o", "lstart="]);
+}
+export async function register(service) {
+  const render = service.revision ? await snapshot(service) : null;
+  const generation = render ? null : await identity(service);
+  const connections = new Set();
+  let expiry = 0,
+    epoch = 0,
+    issuedAfter = 0;
+  function restrict(reviewers) {
+    service.reviewers = service.reviewers.filter((email) =>
+      reviewers.includes(email),
+    );
+    stop();
+  }
+  function stop() {
+    epoch++;
+    issuedAfter = Math.floor(Date.now() / 1000) + 1;
+    expiry = 0;
+    for (const socket of connections) socket.destroy();
+    connections.clear();
+  }
+  async function owned() {
+    try {
+      if (render || generation === (await identity(service))) return true;
+    } catch {}
+    stop();
+    return false;
+  }
+  function active() {
+    if (!expiry) return false;
+    if (Date.now() >= expiry) {
+      stop();
+      return false;
+    }
+    return true;
+  }
+  async function action(op) {
+    if (op === "stop") stop();
+    const start = epoch;
+    const ready = await owned();
+    if (op === "publish" || op === "update") {
+      if (!ready) return { error: "SERVICE_OFFLINE" };
+      if (start !== epoch) return { error: "CANCELLED" };
+      if (!service.reviewers.length) return { error: "NOT_AUTHORIZED" };
+      if (!active()) expiry = Date.now() + service.seconds * 1000;
+    }
+    if (op === "share" && !active()) return { error: "INACTIVE" };
+    return {
+      name: service.name,
+      ...(render
+        ? { kind: "git-tree", revision: service.revision }
+        : { kind: "live-worktree" }),
+      state: !ready ? "offline" : active() ? "published" : "stopped",
+      ...(active()
+        ? {
+            url: "https://" + service.host,
+            expires: new Date(expiry).toISOString(),
+            remoteHealth: "unverified",
+          }
+        : {}),
+    };
+  }
+  return {
+    restrict,
+    epoch: () => epoch,
+    issuedAfter: () => issuedAfter,
+    render,
+    service,
+    owned,
+    active,
+    action,
+    stop,
+    connections,
+  };
+}
