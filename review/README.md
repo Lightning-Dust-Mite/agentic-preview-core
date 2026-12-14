@@ -30,7 +30,21 @@ node review/sync.js "$HOME/.preview-local/review.json"
 
 Use a single job on the device for each review. Invoke it on publish, updates, expiration and closure, and reconcile periodically from the same installation to recover missed events. Retry transient failures with backoff. Stop periodic reconciliation after closure. Renew short-lived credentials through the existing trusted provisioner. Local SQLite serializes writes and rejects conflicting bindings. Preserve the journal across restarts.
 
-For signed events, append `hook` to that command. A trusted delivery job must stream a JSON object on stdin with lowercase, single-value `headers` and the exact raw body encoded as `base64`. Limit the envelope to 2 MiB. Never let the request specify the command, mode or config path. The helper checks [GitHub HMAC](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries) or [GitLab webhook signatures](https://docs.gitlab.com/user/project/integrations/webhooks/), deduplicates signed payloads and reloads current provider state. GitLab requires signatures within five minutes. There is no inbound server or delivery infrastructure in this helper.
+For signed events, append `hook` to that command. A trusted delivery job must stream a JSON object on stdin with lowercase, single-value `headers` and the exact raw body encoded as `base64`. Limit the envelope to 2 MiB. Never let the request specify the command, mode or config path. The helper checks [GitHub HMAC](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries) or [GitLab webhook signatures](https://docs.gitlab.com/user/project/integrations/webhooks/), deduplicates signed payloads and reloads current provider state. GitLab requires signatures within five minutes. Use a separate secret for each provider.
+
+## Receive signed events on the same device
+
+With a trusted local delivery job, use the optional receiver instead of stdin. In a default installation run
+
+```sh
+node "$HOME/.local/share/preview/review/sync.js" "$HOME/.preview-local/review.json" listen
+```
+
+The process prints a JSON object with a temporary `url` on `127.0.0.1`. Configure the local job to POST to that exact URL. Leave the device firewall closed. Never publish this listener as a preview or expose it through an unrestricted tunnel. The receiver supplies no external delivery service.
+
+Forward the original signed body unchanged with `Content-Type: application/json`, its byte count in `Content-Length`, and the local URL's exact host and port in `Host`. Send only the necessary event and authentication headers once each. GitHub needs `X-GitHub-Event` and `X-Hub-Signature-256`. GitLab needs `webhook-id`, `webhook-timestamp` and `webhook-signature`. The limit is 1 MiB of body, 16 KiB of HTTP headers and ten seconds for upload. Browser origins, compression and chunked requests are rejected.
+
+A 204 acknowledges completed work or an already committed delivery. A 4xx indicates a rejected request. Retry 503 responses with backoff and run a trusted one-shot sync after missed or expired deliveries. Only one reconciliation runs at a time. Stop with Ctrl-C. Restart after credential rotation and update the local job with the new URL. Keep the SQLite journal intact for replay protection.
 
 ## Review boundaries
 
@@ -38,4 +52,4 @@ A mutable preview cannot establish acceptance for a revision. Static review requ
 
 Link freshness depends on successful synchronization and the connector TTL. A provider outage, credential expiry or lost event can delay cleanup. A note can race a new push. Independently verify the exact current head before approval and enforce dismissal of stale approvals in the provider. This helper does not configure provider approval policy. One installation per review is required to prevent competing comment writers. Comment histories of 2,000 or more entries fail closed. Remote health remains unverified.
 
-Run `node --test review/*.test.js` for local coverage. Tests use real local Git worktrees, SQLite and provider fixtures. Live webhook delivery, scoped bot identities, PR and MR actions, remote browser behavior and merge policy remain unverified.
+Run `node --test review/*.test.js` for local coverage. Tests use loopback HTTP, real local Git worktrees, SQLite and provider fixtures. Live webhook delivery, scoped bot identities, PR and MR actions, remote browser behavior and merge policy remain unverified.

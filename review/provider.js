@@ -36,16 +36,25 @@ function equal(a, b) {
   return x.length === y.length && timingSafeEqual(x, y);
 }
 
-// A delivery can trigger reconciliation, never supply an authoritative SHA,
-// URL, route, repository, status or operation.
-export function verifyDelivery(c, headers, body, now = Date.now()) {
+export function signingKey(c) {
   requireRule(
     typeof c.secret === "string" && c.secret.length >= 32,
     "NO_SIGNING_SECRET",
   );
+  if (c.provider === "github") return c.secret;
+  requireRule(/^whsec_[A-Za-z0-9+/]+=*$/.test(c.secret), "NO_SIGNING_SECRET");
+  const key = Buffer.from(c.secret.slice(6), "base64");
+  requireRule(key.length >= 24, "NO_SIGNING_SECRET");
+  return key;
+}
+
+// A delivery can trigger reconciliation, never supply an authoritative SHA,
+// URL, route, repository, status or operation.
+export function verifyDelivery(c, headers, body, now = Date.now()) {
+  const key = signingKey(c);
   const gh = c.provider === "github";
   if (gh) {
-    const mac = createHmac("sha256", c.secret).update(body).digest("hex");
+    const mac = createHmac("sha256", key).update(body).digest("hex");
     requireRule(
       equal("sha256=" + mac, headers["x-hub-signature-256"]),
       "BAD_SIGNATURE",
@@ -59,9 +68,6 @@ export function verifyDelivery(c, headers, body, now = Date.now()) {
         Math.abs(now / 1000 - Number(time)) <= 300,
       "INVALID_DELIVERY",
     );
-    requireRule(/^whsec_[A-Za-z0-9+/]+=*$/.test(c.secret), "NO_SIGNING_SECRET");
-    const key = Buffer.from(c.secret.slice(6), "base64");
-    requireRule(key.length >= 24, "NO_SIGNING_SECRET");
     const mac = createHmac("sha256", key)
       .update(id + "." + time + ".")
       .update(body)
