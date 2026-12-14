@@ -31,6 +31,7 @@ jobs:
       - run: npm audit --audit-level=high
       - run: npm audit signatures
       - run: bash scripts/install-smoke.sh
+      - run: bash scripts/installer-boundary.sh
   archive:
     needs: check
     runs-on: ubuntu-24.04
