@@ -169,7 +169,7 @@ async function serve(
     await listen(team, services, routes, listeners, () => accepting);
     if (closed) return;
     if (connect) {
-      connection = await connect(() => closed);
+      connection = await connect(() => closed, listeners[0]);
       connection.exited.then(lost);
       if (
         !(await Promise.all(routes.map((r) => r.owned()))).every(Boolean) ||

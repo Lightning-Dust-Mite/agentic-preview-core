@@ -1,5 +1,4 @@
-import { spawn } from "node:child_process";
-import { mkdirSync, rmdirSync } from "node:fs";
+import { acquire } from "./lease.js";
 import { join } from "node:path";
 import { z } from "zod";
 import {
@@ -11,7 +10,7 @@ import {
   id,
 } from "../registry.js";
 import {
-  monitor,
+  supervise,
   transport,
   tunnelToken,
   verifiedBinary,
@@ -58,8 +57,7 @@ export async function selfHosted(serve) {
   const root = join(directory, "cloudflare");
   checkDir(directory);
   checkDir(root);
-  const lock = join(root, "setup.lock");
-  mkdirSync(lock, { mode: 0o700 });
+  const release = acquire(root);
   try {
     const path = join(root, "connector.json");
     const settings = privateJSON(path, config);
@@ -71,10 +69,10 @@ export async function selfHosted(serve) {
     const executable = verifiedBinary(
       privateJSON(join(directory, "transport.json"), transport),
     );
-    await serve(path, settings, (cancelled) =>
-      monitor(executable, token, cancelled, spawn),
+    await serve(path, settings, (cancelled, server) =>
+      supervise(server, executable, token, cancelled),
     );
   } finally {
-    rmdirSync(lock);
+    release();
   }
 }
