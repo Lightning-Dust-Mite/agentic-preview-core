@@ -106,7 +106,31 @@ async function run(file, args) {
   ).stdout.trim();
 }
 // Pin the process generation and its working directory, not just the port.
-export async function identity({ root, port, pid }) {
+export async function currentBranch(root) {
+  const git = async (...args) =>
+    (
+      await exec("/usr/bin/git", args, {
+        cwd: root,
+        timeout: 2000,
+        env: {
+          PATH: "/usr/bin:/bin",
+          LC_ALL: "C",
+          GIT_CONFIG_GLOBAL: "/dev/null",
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_TERMINAL_PROMPT: "0",
+        },
+      })
+    ).stdout.trimEnd();
+  if (
+    (await git("rev-parse", "--show-toplevel")) !== root ||
+    /[\x00-\x1f\x7f]/.test(root)
+  )
+    throw Error("WRONG_WORKTREE");
+  const branch = await git("symbolic-ref", "--short", "HEAD");
+  if (!/^[A-Za-z0-9_./-]{1,128}$/.test(branch)) throw Error("WRONG_BRANCH");
+  return branch;
+}
+export async function identity({ root, port, pid, pairedBranch }) {
   const listener = await run("lsof", [
     "-nP",
     "-iTCP:" + port,
@@ -130,6 +154,11 @@ export async function identity({ root, port, pid }) {
     !owner.split("\n").includes("n" + realpathSync(root))
   )
     throw Error("OWNER_MISMATCH");
+  if (
+    pairedBranch !== undefined &&
+    (await currentBranch(root)) !== pairedBranch
+  )
+    throw Error("WRONG_BRANCH");
   return run("ps", ["-p", String(pid), "-o", "lstart="]);
 }
 export async function register(service) {

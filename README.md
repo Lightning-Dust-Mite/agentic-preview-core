@@ -62,6 +62,15 @@ Use a trusted copy of this checkout, Node 24, npm, Git, lsof, ps, shasum and an 
 
 ### Managed connector integration tests
 
+An operator can prepare the file without choosing a port or editing device JSON. Use a trusted terminal at the Git worktree root, on a named branch. First install and pin cloudflared in the private [transport settings](provider/README.md). Use a clean owner shell without recording or clipboard history. From the dashboard, create a device token. Independently confirm the management hostname. Replace the sample hostname, name and PID below with your own. Use the actual application PID, excluding any package manager wrapper.
+
+```sh
+preview pair control.example.test workshop 12345
+preview managed "$HOME/.preview-local/device.json"
+```
+
+Paste the complete device settings only into the hidden terminal prompt. Clear the clipboard immediately after pairing and close the dashboard dialog. The first command checks a single IPv4 loopback listener for that process, owner, directory, branch and pinned executable. It records the process start time to reject a reused PID and refuses to overwrite an existing file. No service is started or exposed during pairing. The second command requests a 30-minute lease and starts the connector. Do not run either command from an agent. Unpair in the dashboard before discarding an old binding. The generated binding stops serving after a branch switch or process change. Pair again from the correct worktree.
+
 Only an operator may start `preview managed /absolute/path/device.json`. Keep the 0600 file outside every worktree. It must include the management hostname in `management`, the separate `previewDomain`, the paired `device` UUID and `token`, the trusted ES256 SPKI PEM in `publicKey` and one approved `service` with name, branch, absolute physical worktree root, PID, loopback port and duration in seconds. Use lower-case `pid`, `port` and `seconds` keys.
 
 An isolated operator can opt in to managed transport by adding `tunnel` with an installed `binary` path and its independently verified lowercase `sha256`. Supported paths are /usr/bin/cloudflared, /usr/local/bin/cloudflared and /opt/homebrew/bin/cloudflared. Trust the configured management service and its Cloudflare account before connecting. Cloudflare controls the remotely managed ingress. Use a dedicated restricted machine for testing. Never supply operator or account secrets to an agent.
