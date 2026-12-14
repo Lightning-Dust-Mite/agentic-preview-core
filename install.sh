@@ -7,6 +7,7 @@ for tool in git lsof ps npm; do command -v "$tool" >/dev/null; done
 prefix="$HOME/.local"
 dest="$prefix/share/preview"
 mkdir -p "$prefix/share" "$prefix/bin"
+test ! -e "$prefix/bin/preview" && test ! -L "$prefix/bin/preview" || exit 1
 mkdir "$dest"
 trap 'rm -rf "$dest"' EXIT
 cp LICENSE package.json package-lock.json cli.js device.js gateway.js registry.js snapshot.js websocket.js "$dest/"
@@ -15,6 +16,6 @@ cp skills/private-preview/SKILL.md "$dest/skills/private-preview/"
 cp provider/cloudflare.js provider/setup.js provider/README.md "$dest/provider/"
 cp review/sync.js review/provider.js review/README.md "$dest/review/"
 (cd "$dest" && npm ci --ignore-scripts --omit=dev --no-fund --no-audit)
-ln -s "$dest/cli.js" "$prefix/bin/preview"
+node -e 'require("node:fs").symlinkSync(process.argv[1],process.argv[2])' "$dest/cli.js" "$prefix/bin/preview"
 trap - EXIT
 echo "Installed $prefix/bin/preview"
