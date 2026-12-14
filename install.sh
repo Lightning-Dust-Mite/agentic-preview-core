@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+umask 077
+cd "$(dirname "$0")"
+node -e 'if(Number(process.versions.node.split(".")[0])!==24)process.exit(1)'
+for tool in git lsof ps npm; do command -v "$tool" >/dev/null; done
+prefix="$HOME/.local"
+dest="$prefix/share/preview"
+mkdir -p "$prefix/share" "$prefix/bin"
+mkdir "$dest"
+trap 'rm -rf "$dest"' EXIT
+cp package.json package-lock.json cli.js device.js gateway.js registry.js snapshot.js websocket.js "$dest/"
+mkdir -p "$dest/skills/private-preview" "$dest/provider" "$dest/review"
+cp skills/private-preview/SKILL.md "$dest/skills/private-preview/"
+cp provider/cloudflare.js provider/setup.js provider/README.md "$dest/provider/"
+cp review/sync.js review/provider.js review/README.md "$dest/review/"
+(cd "$dest" && npm ci --ignore-scripts --omit=dev --no-fund --no-audit)
+ln -s "$dest/cli.js" "$prefix/bin/preview"
+trap - EXIT
+echo "Installed $prefix/bin/preview"
