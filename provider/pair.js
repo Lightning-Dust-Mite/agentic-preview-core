@@ -57,7 +57,10 @@ export async function discover(name, processId) {
   const root = realpathSync(".");
   // The first /usr/bin/git launch on macOS can include toolchain startup.
   // This check precedes credential input. Live traffic keeps its short limit.
-  const branch = await currentBranch(root, 5000);
+  const branch = await currentBranch(
+    root,
+    process.platform === "darwin" ? 15000 : 5000,
+  );
   // Inspect only the owner's selected PID. Multiple listeners are ambiguous.
   const names = run("lsof", [
     "-anP",
