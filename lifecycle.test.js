@@ -161,7 +161,7 @@ test("managed startup reaches heartbeat, refuses a duplicate and cleans up after
       assert.ok(data.lease && !leases.has(data.lease));
       leases.add(data.lease);
       current = crypto.randomUUID();
-      if (lose) app.close();
+      if (lose === "publish") app.close();
       return Response.json({
         id: current,
         host: current + ".test.example.net",
@@ -172,6 +172,7 @@ test("managed startup reaches heartbeat, refuses a duplicate and cleans up after
     assert.equal(data.id, current);
     if (action === "heartbeat") {
       assert.equal(data.healthy, false);
+      if (lose === "heartbeat") app.close();
       return Response.json({ expires, routed: true });
     }
     return Response.json({ stopped: true });
@@ -270,11 +271,17 @@ test("managed startup reaches heartbeat, refuses a duplicate and cleans up after
   } finally {
     await stop();
   }
-  lose = true;
+  const port = app.address().port;
+  lose = "heartbeat";
+  await assert.rejects(managed(file), /BINDING_LOST/);
+  assert.equal(existsSync(socketPath(".")), false);
+  app.listen(port, "127.0.0.1");
+  await once(app, "listening");
+  lose = "publish";
   await assert.rejects(managed(file));
   assert.deepEqual(
     events.filter((op) => op !== "heartbeat"),
-    ["publish", "stop", "publish", "stop"],
+    ["publish", "stop", "publish", "stop", "publish", "stop"],
   );
 });
 

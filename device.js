@@ -234,6 +234,16 @@ export async function managed(path) {
         call,
         () => cancelled,
       );
+      connection.exited.then(() => {
+        if (shutdown || cancelled) return;
+        cancelled = true;
+        // Startup will reject after its pending operation. Never report a
+        // published URL from an acknowledgement for a departed tunnel.
+        if (!ready) return;
+        console.error(JSON.stringify({ error: "TUNNEL_OFFLINE" }));
+        process.exitCode = 1;
+        return stop();
+      });
       if (!(await route.owned()) || pub.expires * 1000 <= Date.now())
         throw Error("BINDING_EXPIRED");
     }
@@ -246,7 +256,6 @@ export async function managed(path) {
     if (cancelled || shutdown) throw Error("CANCELLED");
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
-    connection?.exited.then(stop);
     expiryTimer = setTimeout(stop, expires - Date.now());
     ready = true;
     console.log(JSON.stringify({ id: pub.id, ...status }));
@@ -315,6 +324,12 @@ export async function managed(path) {
     if ((connection && !healthy) || shutdown || cancelled)
       throw Error("TUNNEL_OFFLINE");
     const ack = await call("heartbeat", { id: pub.id, healthy });
+    if (
+      !route.active() ||
+      !(await route.owned()) ||
+      (connection && !(await connection.ready()))
+    )
+      throw Error("BINDING_LOST");
     if (shutdown || cancelled) throw Error("CANCELLED");
     validUntil = Math.min(expires, now + 30000);
     if (validUntil <= Date.now()) throw Error("EXPIRED");
