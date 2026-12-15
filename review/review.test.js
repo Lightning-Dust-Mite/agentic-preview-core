@@ -295,3 +295,37 @@ test("never reports closure when the connector only stopped or went offline", as
     );
   }
 });
+
+for (const name of ["github", "gitlab"])
+  test(
+    name + " preserves surrounding text on the dedicated bot note",
+    async () => {
+      const marker = "<!-- preview:" + name + ":37:2 -->";
+      const own = {
+        id: 7,
+        [name === "github" ? "user" : "author"]: { id: botId },
+      };
+      const send = async (_, request) => {
+        if (request.method === "GET")
+          return Response.json(own.body ? [own] : []);
+        own.body = JSON.parse(request.body).body;
+        return Response.json(own);
+      };
+      const api = provider({ ...c, provider: name }, send);
+      await api.upsert("active");
+      own.body = "owner notes\n" + own.body + "\nfollow-up";
+      await api.upsert("closed");
+      assert.ok(own.body.startsWith("owner notes\n" + marker));
+      assert.ok(own.body.endsWith("\nfollow-up"));
+      assert.ok(own.body.includes("closed"));
+      assert.ok(!own.body.includes("active"));
+      own.body =
+        marker +
+        "\nPrivate preview suspended after review closure.\nowner note";
+      await api.upsert("new generation");
+      assert.ok(own.body.endsWith("\nowner note"));
+      own.body = marker + "\nmanual edit";
+      await assert.rejects(api.upsert("closed"), /COMMENT_CONFLICT/);
+      assert.equal(own.body, marker + "\nmanual edit");
+    },
+  );

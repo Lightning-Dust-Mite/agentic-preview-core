@@ -154,8 +154,10 @@ export function provider(c, send = fetch) {
     requireRule(/^[a-f0-9]{40}$/.test(head), "BAD_HEAD");
     return { closed, head };
   }
-  async function upsert(message) {
-    const body = marker + "\n" + message;
+  async function upsert(message, recheck = () => {}) {
+    const end = "<!-- /preview -->";
+    const start = marker + "\n";
+    let body = start + message + "\n" + end;
     let own;
     for (let page = 1; page <= 20; page++) {
       const list = await request(
@@ -168,7 +170,7 @@ export function provider(c, send = fetch) {
       for (const item of list) {
         if (
           (gh ? item.user : item.author)?.id !== c.botId ||
-          !item.body?.startsWith(marker + "\n")
+          !item.body?.includes(marker)
         )
           continue;
         requireRule(
@@ -180,6 +182,32 @@ export function provider(c, send = fetch) {
       if (list.length < 100) break;
       requireRule(page < 20, "COMMENT_PAGE_LIMIT");
     }
+    if (own) {
+      const before = own.body;
+      const offset = before.indexOf(start);
+      requireRule(
+        offset >= 0 && offset === before.lastIndexOf(marker),
+        "COMMENT_CONFLICT",
+      );
+      const rest = before.slice(offset + start.length);
+      const finish = rest.indexOf(end);
+      let suffix;
+      if (finish >= 0) {
+        requireRule(finish === rest.lastIndexOf(end), "COMMENT_CONFLICT");
+        suffix = rest.slice(finish + end.length);
+      } else {
+        // Migrate only an exact legacy generated section. An edited or
+        // ambiguous old comment is left intact for owner inspection.
+        const legacy =
+          /^(?:Private preview suspended after review closure\.|(?:Preview suspended\. The revision or worktree no longer matches\.|Private preview unavailable\.|(?:Committed static snapshot at [0-9a-f]{40}|Mutable worktree \(local HEAD [0-9a-f]{40}\)\. May include uncommitted changes\. Ineligible for revision approval\.)\n\n\[Private preview\]\(https:\/\/[a-z0-9.-]+\) · Remote health unverified · expires [0-9T:.Z-]+)\n\nReview head [0-9a-f]{40}\. Recheck the head before accepting\. Prior approvals do not transfer\.)/.exec(
+            rest,
+          );
+        requireRule(legacy, "COMMENT_CONFLICT");
+        suffix = rest.slice(legacy[0].length);
+      }
+      body = before.slice(0, offset) + body + suffix;
+    }
+    recheck();
     if (own?.body === body) return own.id;
     const path = own
       ? (gh ? "/issues/comments/" : comments + "/") + own.id
