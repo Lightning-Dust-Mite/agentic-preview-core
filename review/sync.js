@@ -249,6 +249,7 @@ export async function reconcile(
     withdraw,
     {
       id: journal.reviewNote(key),
+      verified: record.cleanup === "verified",
       create: bind && record.desired === "active",
       start: () => journal.publishingNote(key),
       remember: (id) => journal.publishedNote(key, id),

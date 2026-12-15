@@ -80,6 +80,8 @@ const entry = z.strictObject({
     .enum(["allocating", "attached", "detached", "unknown"])
     .nullable(),
   revision: revision.nullable(),
+  // Missing on legacy bindings and cleared before any possible POST.
+  reviewCreation: z.enum(["unsent", "absent"]).optional(),
   reviewBot: z.int().positive().optional(),
   reviewNote: z.int().positive().nullable().optional(),
   withdrawnNote: z.int().positive().optional(),
@@ -149,7 +151,12 @@ function decode({ data }) {
   if (
     item.record.binding &&
     item.record.cleanup === "verified" &&
-    !item.withdrawnNote
+    !item.withdrawnNote &&
+    !(
+      item.reviewCreation === "absent" &&
+      item.reviewBot &&
+      item.reviewNote === undefined
+    )
   ) {
     item.record.cleanup = "pending";
     item.record.nextAction = "retry";
@@ -446,6 +453,7 @@ function review(c, operation, comment) {
       )
         fail("STALE_GENERATION");
       item.reviewBot = z.int().positive().parse(c.botId);
+      item.reviewCreation = "unsent";
       r.binding = b;
       r.resources.push(reference("review", "exclusive"));
       return save(db, item);
@@ -469,12 +477,17 @@ function review(c, operation, comment) {
         r.desired !== "active"
       )
         fail("BINDING_CONFLICT");
+      delete item.reviewCreation;
       item.reviewNote = null;
       return save(db, item);
     }
     if (operation === "published") {
-      if (item.reviewNote && item.reviewNote !== comment)
+      if (
+        item.reviewCreation === "absent" ||
+        (item.reviewNote && item.reviewNote !== comment)
+      )
         fail("BINDING_CONFLICT");
+      delete item.reviewCreation;
       item.reviewNote = z.int().positive().parse(comment);
       return save(db, item);
     }
@@ -487,6 +500,20 @@ function review(c, operation, comment) {
         )
       )
         fail("STALE_GENERATION");
+      // An empty provider list is evidence only for a new binding which
+      // never entered creation. Revalidate under the same writer lock.
+      if (comment === null) {
+        if (
+          !item.reviewBot ||
+          item.reviewNote !== undefined ||
+          item.withdrawnNote ||
+          !item.reviewCreation
+        )
+          fail("BINDING_CONFLICT");
+        item.reviewCreation = "absent";
+        item.record = revoked(r, true);
+        return save(db, item);
+      }
       if (
         (item.reviewNote ?? item.withdrawnNote) !== comment ||
         (item.withdrawnNote && item.withdrawnNote !== comment)

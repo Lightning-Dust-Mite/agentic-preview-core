@@ -394,6 +394,7 @@ test("legacy route-only proof remains pending through receipt compaction", async
     const row = JSON.parse(
       db.prepare("SELECT data FROM receipts WHERE id=?").get(id).data,
     );
+    delete row.reviewCreation;
     delete row.reviewBot;
     row.record.cleanup = "verified";
     row.record.nextAction = "none";
@@ -412,5 +413,6 @@ test("legacy route-only proof remains pending through receipt compaction", async
     j.inspectReview(c).resources.find((r) => r.kind === "review").outcome,
     "pending",
   );
+  assert.throws(() => j.confirmWithdrawal(c, null), /BINDING_CONFLICT/);
   assert.throws(() => j.confirmWithdrawal(c, 123), /BINDING_CONFLICT/);
 });

@@ -117,7 +117,7 @@ for (const platform of ["github", "gitlab"])
         if (loseReply) throw Error("LOST_REPLY");
         return Response.json(reply);
       };
-      async function publish() {
+      async function publish(bind = true) {
         const route = await register(
           {
             root,
@@ -157,10 +157,47 @@ for (const platform of ["github", "gitlab"])
         const sync = (bind = false) =>
           reconcile(config, api, local, undefined, journal, bind);
         await assert.rejects(sync(), /BINDING_CONFLICT/);
+        if (!bind) return { sync, route, config };
         assert.equal((await sync(true)).state, "git-tree");
         assert.ok(note.body.includes(service.url));
         return { sync, route, config };
       }
+      // Stop on the first empty comments page, before any create request.
+      const unsent = await publish(false);
+      onList = () => unsent.route.stop();
+      await assert.rejects(unsent.sync(true), /PUBLICATION_CHANGED/);
+      onList = undefined;
+      assert.equal(journal.observe(unsent.config).cleanup, "pending");
+      assert.equal(note, undefined);
+      onList = () => {
+        throw Error("OFFLINE");
+      };
+      await assert.rejects(unsent.sync(), /OFFLINE/);
+      assert.equal(journal.observe(unsent.config).cleanup, "pending");
+      onList = undefined;
+      const recovered = await unsent.sync();
+      assert.equal(recovered.comment, null);
+      assert.equal(recovered.access, "revoked");
+      assert.equal(recovered.cleanup, "verified");
+      assert.equal((await unsent.sync()).cleanup, "verified");
+      assert.equal(journal.observe(unsent.config).cleanup, "verified");
+      assert.equal(note, undefined);
+      // A POST with a lost reply could still be in flight. An empty read
+      // cannot release this generation. Recover the actual provider note.
+      const uncertain = await publish(false);
+      await assert.rejects(unsent.sync(), /STALE_GENERATION/);
+      loseReply = true;
+      await assert.rejects(uncertain.sync(true), /LOST_REPLY/);
+      loseReply = false;
+      const delayed = note;
+      note = undefined;
+      uncertain.route.stop();
+      await assert.rejects(uncertain.sync(), /UNCONFIRMED_COMMENT/);
+      assert.equal(journal.observe(uncertain.config).cleanup, "pending");
+      note = delayed;
+      assert.equal((await uncertain.sync()).cleanup, "verified");
+      assert.ok(!note.body.includes(uncertain.config.url));
+
       // A local stop during a provider read must not strand the old link
       // when no further events arrive for this still-open review.
       const stopping = await publish();
