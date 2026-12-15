@@ -86,7 +86,14 @@ export function client(token, send = fetch) {
     }
     check(response.ok, "CLOUDFLARE_" + response.status);
     const data = await response.json();
-    check(data.success === true && "result" in data, "CLOUDFLARE_REJECTED");
+    check(
+      data?.success === true &&
+        "result" in data &&
+        (method !== "GET" || data.result !== null) &&
+        (data.errors === undefined ||
+          (Array.isArray(data.errors) && !data.errors.length)),
+      "CLOUDFLARE_REJECTED",
+    );
     if (Array.isArray(data.result)) {
       const meta = data.result_info;
       check(
@@ -353,6 +360,25 @@ async function removed(c, api, entry) {
   return !records.some((row) => row.id === id || row.name === name);
 }
 
+function checkIdleTunnel(c, entry, info) {
+  check(
+    info?.id === entry.id &&
+      entry.name === "preview-" + c.device &&
+      info.name === entry.name &&
+      info.deleted_at == null &&
+      info.account_tag === c.accountId &&
+      info.tun_type === "cfd_tunnel" &&
+      info.config_src === "cloudflare",
+    "RESOURCE_CHANGED",
+  );
+  check(
+    Array.isArray(info.connections) &&
+      info.connections.length === 0 &&
+      ["inactive", "down"].includes(info.status),
+    "STOP_TUNNEL_FIRST",
+  );
+}
+
 // A lost POST response leaves a pending record. Never guess the remote ID.
 export async function rollback(c, api, state, save) {
   check(
@@ -384,19 +410,7 @@ export async function rollback(c, api, state, save) {
     check(tunnel.type === "tunnel" && resourceId.safeParse(tunnel.id).success);
     const path = p.tunnel + "/" + tunnel.id;
     const info = await api(path);
-    check(
-      info.id === tunnel.id &&
-        info.name === "preview-" + c.device &&
-        info.deleted_at == null &&
-        info.account_tag === c.accountId &&
-        info.tun_type === "cfd_tunnel" &&
-        info.config_src === "cloudflare",
-      "RESOURCE_CHANGED",
-    );
-    check(
-      !info.connections?.length && ["inactive", "down"].includes(info.status),
-      "STOP_TUNNEL_FIRST",
-    );
+    checkIdleTunnel(c, tunnel, info);
     const configPath = path + "/configurations";
     await api(configPath, "PUT", {
       config: { ingress: [{ service: "http_status:404" }] },
@@ -429,17 +443,10 @@ export async function rollback(c, api, state, save) {
       check(name.startsWith(state.tag + "-"), "RESOURCE_CHANGED");
     if (type === "app") await api(path + "/revoke_tokens", "POST");
     if (type === "policy") check(remote.app_count === 0, "POLICY_IN_USE");
-    if (type === "tunnel")
-      check(
-        name === "preview-" + c.device &&
-          !remote.connections?.length &&
-          remote.deleted_at == null &&
-          remote.account_tag === c.accountId &&
-          remote.tun_type === "cfd_tunnel" &&
-          remote.config_src === "cloudflare" &&
-          ["inactive", "down"].includes(remote.status),
-        "STOP_TUNNEL_FIRST",
-      );
+    if (type === "tunnel") {
+      check(state.resources.length === 1, "INVALID_JOURNAL");
+      checkIdleTunnel(c, entry, remote);
+    }
     entry.deleting = true;
     save(state);
     await api(path, "DELETE");

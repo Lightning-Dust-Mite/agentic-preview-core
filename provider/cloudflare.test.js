@@ -67,6 +67,7 @@ function fixture() {
         ...body,
         id,
         status: "inactive",
+        connections: [],
         account_tag: c.accountId,
         tun_type: "cfd_tunnel",
         app_count: 0,
@@ -426,4 +427,44 @@ test("only an exact DNS not-found response and complete lists can prove absence"
     );
     await assert.rejects(api("/list"), /INCOMPLETE_LIST/);
   }
+});
+
+test("an empty successful DNS read cannot stand in for confirmed removal", async () => {
+  const path = "/zones/" + c.zoneId + "/dns_records/" + "3".repeat(32);
+  for (const fields of [
+    { result: null },
+    {
+      result: [],
+      result_info: { page: 1, count: 0, total_count: 0 },
+      errors: [{ code: 81044 }],
+    },
+  ]) {
+    const api = client(c.token, async () =>
+      Response.json({ success: true, ...fields }),
+    );
+    await assert.rejects(api(path), /CLOUDFLARE_REJECTED/);
+  }
+});
+
+test("an incomplete connection snapshot cannot authorize a provider write", async () => {
+  const { api, db, calls } = fixture();
+  const state = journal(c);
+  await provision(
+    c,
+    api,
+    state,
+    () => {},
+    () => {},
+  );
+  delete db.values().next().value.connections;
+  const start = calls.length;
+  await assert.rejects(
+    rollback(c, api, state, () => {}),
+    /STOP_TUNNEL_FIRST/,
+  );
+  assert.deepEqual(
+    calls.slice(start).map((row) => row.method),
+    ["GET"],
+  );
+  assert.equal(state.resources.length, 7);
 });
