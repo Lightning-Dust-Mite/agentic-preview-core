@@ -8,29 +8,79 @@ const server = new WebSocketServer({
   noServer: true,
   clientTracking: false,
 });
-function relay(from, to) {
+const hotLimits = {
+  maxPayload: 65536,
+  maxFragments: 128,
+  maxBufferedChunks: 256,
+  perMessageDeflate: false,
+};
+const hotServer = new WebSocketServer({
+  ...hotLimits,
+  noServer: true,
+  clientTracking: false,
+});
+const occupied = new WeakSet();
+
+function permittedHmr(route, req, head) {
+  const h = req.headers;
+  if (
+    route.render ||
+    !route.matchesRoot() ||
+    head.length ||
+    occupied.has(route) ||
+    req.headersDistinct["x-preview-grant"]?.length !== 1 ||
+    req.headersDistinct.origin?.length !== 1 ||
+    req.headersDistinct["sec-websocket-key"]?.length !== 1 ||
+    !/^[a-zA-Z0-9+/]{22}==$/.test(h["sec-websocket-key"]) ||
+    h["sec-websocket-version"] !== "13"
+  )
+    return false;
+  if (route.service.hmr === "vite")
+    return (
+      /^\/\?token=[A-Za-z0-9_-]{8,128}$/.test(req.url) &&
+      h["sec-websocket-protocol"] === "vite-hmr"
+    );
+  return (
+    route.service.hmr === "next" &&
+    req.url === "/_next/hmr" &&
+    h["sec-websocket-protocol"] === undefined
+  );
+}
+
+function relay(from, to, consume) {
   from.on("message", (data, binary) => {
     if (
       to.readyState !== WebSocket.OPEN ||
-      to.bufferedAmount + data.length > limits.maxPayload
+      (consume && (!data.length || !consume(data.length))) ||
+      to.bufferedAmount + data.length >
+        (consume ? hotLimits.maxPayload : limits.maxPayload)
     )
       return from.terminate();
     to.send(data, { binary }, (error) => {
       if (error) to.terminate();
     });
   });
+  if (consume) {
+    const control = (data) => {
+      if (!consume(data.length)) from.terminate();
+    };
+    from.on("ping", control);
+    from.on("pong", control);
+  }
   from.on("error", () => to.terminate());
   from.on("close", () => to.terminate());
 }
-export async function upgrade(routes, verify, req, peer, head) {
+export async function upgrade(routes, verify, req, peer, head, managed) {
   const h = req.headers;
   const route = routes.find((r) => r.service.host === h.host);
   if (
     !route?.active() ||
     req.method !== "GET" ||
     req.headersDistinct.host?.length !== 1 ||
-    !route.service.websocketPath ||
-    req.url !== route.service.websocketPath ||
+    (managed
+      ? !permittedHmr(route, req, head)
+      : !route.service.websocketPath ||
+        req.url !== route.service.websocketPath) ||
     h.origin !== "https://" + h.host ||
     h.upgrade?.toLowerCase() !== "websocket" ||
     h["content-length"] ||
@@ -39,11 +89,41 @@ export async function upgrade(routes, verify, req, peer, head) {
   )
     return peer.destroy();
   const epoch = route.epoch();
-  const until = await verify(
-    h["cf-access-jwt-assertion"],
-    route.service,
-    route.issuedAfter(),
-  );
+  let until, consume;
+  if (managed) {
+    // Claim before redemption so parallel handshakes cannot share a route.
+    occupied.add(route);
+    peer.once("close", () => occupied.delete(route));
+    // The wire handshake is GET. Its signed capability is never a GET grant.
+    const grant = await managed(h["x-preview-grant"], {
+      method: "WEBSOCKET",
+      url: req.url,
+      headers: h,
+    });
+    until = grant.until;
+    if (
+      !Number.isSafeInteger(until) ||
+      until > Date.now() + 15000 ||
+      grant.budget !== hotLimits.maxPayload
+    )
+      return peer.destroy();
+    let left = grant.budget,
+      messages = 128;
+    consume = (length) =>
+      !peer.destroyed &&
+      route.epoch() === epoch &&
+      route.active() &&
+      route.matchesRoot() &&
+      Date.now() < until &&
+      --messages >= 0 &&
+      (left -= length) >= 0;
+  } else {
+    until = await verify(
+      h["cf-access-jwt-assertion"],
+      route.service,
+      route.issuedAfter(),
+    );
+  }
   if (
     peer.destroyed ||
     epoch !== route.epoch() ||
@@ -78,22 +158,36 @@ export async function upgrade(routes, verify, req, peer, head) {
     "ws://127.0.0.1:" + port + req.url,
     h["sec-websocket-protocol"] ? [h["sec-websocket-protocol"]] : [],
     {
-      ...limits,
+      ...(managed
+        ? { ...hotLimits, origin: "http://127.0.0.1:" + port }
+        : limits),
       handshakeTimeout: 3000,
       createConnection: () => socket,
     },
   );
   upstream.on("error", () => peer.destroy());
-  await once(upstream, "open");
-  if (
-    peer.destroyed ||
-    epoch !== route.epoch() ||
-    !route.active() ||
-    until <= Date.now()
-  )
-    return upstream.terminate();
-  server.handleUpgrade(req, peer, head, (client) => {
-    relay(upstream, client);
-    relay(client, upstream);
+  // Register synchronously so a framework's first frame is never lost
+  // when it arrives in the same packet as the handshake.
+  upstream.once("open", () => {
+    if (
+      peer.destroyed ||
+      epoch !== route.epoch() ||
+      !route.active() ||
+      until <= Date.now()
+    )
+      return peer.destroy();
+    try {
+      (managed ? hotServer : server).handleUpgrade(
+        req,
+        peer,
+        head,
+        (client) => {
+          relay(upstream, client, consume);
+          relay(client, upstream, consume);
+        },
+      );
+    } catch {
+      peer.destroy();
+    }
   });
 }
