@@ -7,12 +7,13 @@ import {
   writeFileSync,
   mkdirSync,
   statSync,
+  realpathSync,
 } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 
-const home = mkdtempSync(join(tmpdir(), "preview-ledger-"));
+const home = realpathSync(mkdtempSync(join(tmpdir(), "preview-ledger-")));
 process.env.HOME = home;
 const dir = join(home, ".preview-local");
 const file = join(dir, "lifecycle.sqlite");
