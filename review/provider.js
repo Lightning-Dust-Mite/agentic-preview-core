@@ -191,11 +191,14 @@ export function provider(c, send = fetch) {
       if (proof.id != null)
         requireRule(own?.id === proof.id, "COMMENT_CONFLICT");
       else if (!own) {
+        if ((withdraw || proof.verified) && proof.id === undefined) {
+          recheck();
+          return null;
+        }
         requireRule(
           proof.create && proof.id === undefined,
           "UNCONFIRMED_COMMENT",
         );
-        proof.start();
       }
       if (own && proof.id == null) proof.remember(own.id);
     }
@@ -229,6 +232,7 @@ export function provider(c, send = fetch) {
     const path = own
       ? (gh ? "/issues/comments/" : comments + "/") + own.id
       : comments;
+    if (!own && proof) proof.start();
     const updated = await request(
       path,
       own ? (gh ? "PATCH" : "PUT") : "POST",
