@@ -300,3 +300,58 @@ test("unconfirmed managed exit cannot be acknowledged or reclaimed after restart
   assert.deepEqual(j.pendingManaged(device), []);
   assert.equal(j.observe(live).cleanup, "action-required");
 });
+
+test("do not acknowledge early or cross the device or generation fence", async () => {
+  const { retryDetached } = await import("./device.js");
+  const { pub, pending, device, receipt, target } = managedFixture();
+  const live = j.attachManaged(pending, pub);
+  j.requestStop(live, "stopped");
+  j.detachManaged(live, true);
+  j.managedFeedback(live, receipt(false));
+  let count = 0;
+  const call = async () => {
+    count++;
+    throw Object.assign(Error("MANAGED_429"), {
+      retryAt: new Date(Date.now() + 60000).toISOString(),
+    });
+  };
+  await assert.rejects(
+    retryDetached(call, device, { ...target, generation: randomUUID() }),
+    /NO_RETRY_AUTHORITY/,
+  );
+  await assert.rejects(retryDetached(call, device, target), /MANAGED_429/);
+  await retryDetached(call, device);
+  assert.equal(count, 1);
+  assert.ok(Date.parse(j.observe(live).retryAt) > Date.now());
+});
+test("unsupported journal versions and capacity refuse new allocations but retain pending work", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const first = allocate();
+  const db = new DatabaseSync(file);
+  try {
+    db.exec("PRAGMA user_version=2");
+    assert.throws(() => allocate(), /JOURNAL_UNAVAILABLE/);
+    db.exec("PRAGMA user_version=1");
+    const row = JSON.parse(db.prepare("SELECT data FROM receipts").get().data);
+    const insert = db.prepare("INSERT INTO receipts VALUES (?,?)");
+    db.exec("BEGIN IMMEDIATE");
+    for (let n = 1; n < 256; n++) {
+      row.record.id = randomUUID();
+      row.record.generation = randomUUID();
+      row.name = "fixture-" + n;
+      insert.run(row.record.id, JSON.stringify(row));
+    }
+    db.exec("COMMIT");
+    assert.throws(() => allocate({ ...service, name: "full" }), /JOURNAL_FULL/);
+    assert.equal(j.history(root).length, 256);
+    assert.equal(
+      j.cleanup(root, first.id, first.generation, true).cleanup,
+      "pending",
+    );
+    j.released(first);
+    allocate({ ...service, name: "fits" });
+    assert.equal(j.history(root).length, 256);
+  } finally {
+    db.close();
+  }
+});

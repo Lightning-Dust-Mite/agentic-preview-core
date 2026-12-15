@@ -152,9 +152,18 @@ export function leaseResult(status, op, redeemAfter, now = Date.now()) {
 }
 
 // A retry can acknowledge only a previously observed local detachment.
-export async function retryDetached(call, device) {
-  for (const record of journal.pendingManaged(device).slice(0, 4)) {
-    if (Date.parse(record.retryAt) > Date.now()) continue;
+export async function retryDetached(call, device, selected) {
+  const pending = journal
+    .pendingManaged(device)
+    .filter(
+      (r) =>
+        !selected ||
+        (r.id === selected.id && r.generation === selected.generation),
+    )
+    .filter((r) => !(Date.parse(r.retryAt) > Date.now()))
+    .sort((a, b) => a.observedAt.localeCompare(b.observedAt));
+  if (selected && !pending.length) throw Error("NO_RETRY_AUTHORITY");
+  for (const record of pending.slice(0, 4)) {
     const target = { id: record.id, generation: record.generation };
     try {
       const stop = await call("stop", target);
@@ -173,9 +182,28 @@ export async function retryDetached(call, device) {
         null,
         error.retryAt ?? new Date(Date.now() + 60000).toISOString(),
       );
-      if (error.retryAt) throw error;
+      if (selected || error.retryAt) throw error;
     }
   }
+}
+export async function retryDevice(id, generation) {
+  checkDir(directory);
+  const cfg = privateJSON(directory + "/device.json", settings);
+  const target = {
+    id: z.uuid().parse(id),
+    generation: z.uuid().parse(generation),
+  };
+  const record = journal.observe(target);
+  if (record.exposure !== "managed") throw Error("NO_RETRY_AUTHORITY");
+  if (record.cleanup === "verified") return record;
+  if (Date.parse(record.retryAt) > Date.now())
+    throw Object.assign(Error("MANAGED_429"), { retryAt: record.retryAt });
+  await retryDetached(
+    api(cfg, new AbortController().signal),
+    journal.deviceScope(cfg),
+    target,
+  );
+  return journal.observe(target);
 }
 export async function managed(path) {
   const cfg = privateJSON(path, settings);

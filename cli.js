@@ -297,7 +297,13 @@ async function mcp() {
 }
 const [op, name, ...rest] = process.argv.slice(2);
 try {
-  if (op === "local") {
+  if (op === "retry") {
+    if (!process.stdin.isTTY || !process.stderr.isTTY || rest.length !== 1)
+      throw Error("OWNER_REQUIRED");
+    out({
+      lifecycle: await (await import("./device.js")).retryDevice(name, rest[0]),
+    });
+  } else if (op === "local") {
     if (!process.stdin.isTTY || !process.stderr.isTTY || rest.length !== 1)
       throw Error("OWNER_REQUIRED");
     const { service } = await (
@@ -374,8 +380,18 @@ try {
           ? "SERVICE_OFFLINE"
           : journal.journalError(error),
     });
-  else if (op === "managed" && error.message === "MANAGED_429")
+  else if (["retry", "managed"].includes(op) && error.message === "MANAGED_429")
     out({ error: "MANAGED_429", retryAt: error.retryAt });
+  else if (op === "retry")
+    out({
+      error: [
+        "NO_RETRY_AUTHORITY",
+        "STALE_GENERATION",
+        "NOT_AUTHORIZED",
+      ].includes(error.message)
+        ? error.message
+        : "STOP_UNCONFIRMED",
+    });
   else
     out({
       error: "START_FAILED",
