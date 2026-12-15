@@ -66,6 +66,7 @@ export const lifecycle = z.strictObject({
   createdAt: z.iso.datetime(),
   expires: z.iso.datetime(),
   observedAt: z.iso.datetime(),
+  lastContact: z.iso.datetime().nullable().optional(),
   retryAt: z.iso.datetime().nullable(),
   resources: z.array(resource).min(1).max(16),
 });

@@ -204,6 +204,7 @@ function managedFixture() {
   const lifecycle = {
     ...pending,
     ...target,
+    lastContact: null,
     access: "unverified",
     resources: [
       { kind: "route", id, ownership: "exclusive", outcome: "active" },
@@ -229,6 +230,7 @@ function managedFixture() {
   };
   const receipt = (complete) => ({
     ...lifecycle,
+    lastContact: lifecycle.observedAt,
     desired: "stopped",
     access: "revoked",
     cleanup: complete ? "verified" : "pending",
