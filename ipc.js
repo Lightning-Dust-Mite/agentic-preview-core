@@ -58,9 +58,15 @@ export async function listenLocal(local, accepting) {
           data += chunk;
           if (data.length > 512) throw Error();
         }
-        const result = accepting()
-          ? await handle(JSON.parse(data), local)
-          : { error: "UNAVAILABLE" };
+        const result =
+          accepting() &&
+          local.every(
+            (r) =>
+              socketPath(r.service.root) === socket &&
+              (!r.matchesRoot || r.matchesRoot()),
+          )
+            ? await handle(JSON.parse(data), local)
+            : { error: "UNAVAILABLE" };
         res.end(JSON.stringify(result));
       } catch {
         res.end('{"error":"INVALID_ARGUMENT"}');

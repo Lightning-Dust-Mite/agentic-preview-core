@@ -3,6 +3,7 @@ import { promisify } from "node:util";
 import {
   realpathSync,
   lstatSync,
+  statSync,
   openSync,
   closeSync,
   constants,
@@ -90,12 +91,22 @@ export function privateText(path) {
   }
 }
 export const directory = join(homedir(), ".preview-local");
+export function worktreeScope(root) {
+  const path = realpathSync(root);
+  const st = statSync(path, { bigint: true });
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        path,
+        String(st.dev),
+        String(st.ino),
+        String(st.birthtimeNs),
+      ]),
+    )
+    .digest("hex");
+}
 export function socketPath(root) {
-  return join(
-    directory,
-    createHash("sha256").update(realpathSync(root)).digest("hex").slice(0, 24) +
-      ".sock",
-  );
+  return join(directory, worktreeScope(root).slice(0, 24) + ".sock");
 }
 async function run(file, args) {
   return (
@@ -162,8 +173,17 @@ export async function identity({ root, port, pid, pairedBranch }) {
   return run("ps", ["-p", String(pid), "-o", "lstart="]);
 }
 export async function register(service, journal) {
+  const scope = worktreeScope(service.root);
+  function matchesRoot() {
+    try {
+      return worktreeScope(service.root) === scope;
+    } catch {
+      return false;
+    }
+  }
   const render = service.revision ? await snapshot(service) : null;
   const generation = render ? null : await identity(service);
+  if (!matchesRoot()) throw Error("WRONG_WORKTREE");
   const connections = new Set();
   let expiry = 0,
     epoch = 0,
@@ -202,7 +222,8 @@ export async function register(service, journal) {
   }
   async function owned() {
     try {
-      if (render || generation === (await identity(service))) return true;
+      if ((render || generation === (await identity(service))) && matchesRoot())
+        return true;
     } catch {}
     stop("offline");
     return false;
@@ -232,6 +253,7 @@ export async function register(service, journal) {
     return true;
   }
   async function action(op) {
+    if (!matchesRoot()) return { error: "NOT_AUTHORIZED" };
     refresh();
     if (op === "stop") stop();
     const start = epoch;
@@ -294,6 +316,7 @@ export async function register(service, journal) {
     };
   }
   return {
+    matchesRoot,
     restrict,
     current: () => record,
     epoch: () => epoch,

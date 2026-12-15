@@ -1,15 +1,14 @@
 import { randomUUID, createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import {
-  lstatSync,
-  mkdirSync,
-  statSync,
-  realpathSync,
-  writeFileSync,
-} from "node:fs";
+import { lstatSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import { z } from "zod";
-import { directory, checkDir, id as serviceName } from "./registry.js";
+import {
+  directory,
+  checkDir,
+  id as serviceName,
+  worktreeScope as scope,
+} from "./registry.js";
 
 const file = join(directory, "lifecycle.sqlite");
 const hash = (...fields) =>
@@ -97,12 +96,6 @@ const errors = [
 ];
 export const journalError = (error) =>
   errors.includes(error?.message) ? error.message : "JOURNAL_UNAVAILABLE";
-function scope(root) {
-  const path = realpathSync(root);
-  const st = statSync(path, { bigint: true });
-  return hash(path, String(st.dev), String(st.ino), String(st.birthtimeNs));
-}
-
 // All changes, including the capacity check, share one OS-released writer lock.
 // A dry run never creates the directory, schema or database.
 function transaction(write, fn) {
