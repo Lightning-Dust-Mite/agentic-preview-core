@@ -298,3 +298,75 @@ else process.env.HOME = previousHome;
 after(() => rmSync(sandbox, { recursive: true, force: true }));
 await import("./transport-checks.js");
 await import("./provider/start-checks.js");
+
+test("journal publishes before admission, enforces stop after crash and fences reused names", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "p-"));
+  const env = { HOME: home, PATH: "/bin:/usr/bin:/usr/sbin" };
+  const app = http.createServer().listen(0, "127.0.0.1");
+  await once(app, "listening");
+  let child;
+  t.after(() => {
+    if (child?.exitCode === null && !child.signalCode) child.kill();
+    app.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  const cli = fileURLToPath(new URL("./cli.js", import.meta.url));
+  const file = join(home, "owner.json");
+  writeFileSync(
+    file,
+    JSON.stringify({
+      team: "fixture",
+      services: [
+        {
+          name: "demo",
+          port: app.address().port,
+          pid: process.pid,
+          host: "demo.example.test",
+          root: process.cwd(),
+          seconds: 300,
+          reviewers: ["a@example.test"],
+          aud: "b".repeat(64),
+        },
+      ],
+    }),
+    { mode: 0o600 },
+  );
+  async function start() {
+    child = spawn(process.execPath, [cli, "serve", file], { env });
+    const result = await Promise.race([
+      once(child.stdout, "data"),
+      once(child, "exit"),
+    ]);
+    assert.match(String(result[0]), /ready/);
+  }
+  const run = async (...args) =>
+    JSON.parse(
+      (
+        await promisify(execFile)(process.execPath, [cli, ...args], {
+          env,
+        }).catch((e) => e)
+      ).stdout,
+    );
+  await start();
+  const first = (await run("publish", "demo")).lifecycle;
+  assert.equal(first.cleanup, "active");
+  assert.equal((await run("update", "demo")).lifecycle.id, first.id);
+  child.kill("SIGKILL");
+  await once(child, "exit");
+  await start();
+  const second = (await run("publish", "demo")).lifecycle;
+  assert.notEqual(first.id, second.id);
+  assert.deepEqual(await run("suspend", "demo", first.id, first.generation), {
+    error: "STALE_GENERATION",
+  });
+  assert.equal((await run("get", "demo")).state, "published");
+  const stopped = await run("stop", "demo");
+  assert.equal(stopped.lifecycle.cleanup, "verified");
+  assert.deepEqual(
+    stopped.lifecycle.resources.find((r) => r.kind === "application").outcome,
+    "retained",
+  );
+  assert.equal(app.listening, true);
+  child.kill();
+  await once(child, "exit");
+});

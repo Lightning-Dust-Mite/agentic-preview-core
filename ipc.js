@@ -14,10 +14,18 @@ export const operations = [
   "share",
   "stop",
 ];
-export const input = z.strictObject({
-  op: z.enum([...operations, "suspend"]),
-  name: id.optional(),
-});
+export const input = z.union([
+  z.strictObject({
+    op: z.enum([...operations, "suspend"]),
+    name: id.optional(),
+  }),
+  z.strictObject({
+    op: z.literal("suspend"),
+    name: id,
+    id: z.uuid(),
+    generation: z.uuid(),
+  }),
+]);
 async function handle(query, routes) {
   const parsed = input.safeParse(query);
   if (!parsed.success) return { error: "INVALID_ARGUMENT" };
@@ -25,7 +33,7 @@ async function handle(query, routes) {
   if (["setup", "doctor", "list"].includes(op))
     return { services: await Promise.all(routes.map((r) => r.action("get"))) };
   const route = routes.find((r) => r.service.name === name);
-  return route ? route.action(op) : { error: "NOT_AUTHORIZED" };
+  return route ? route.action(op, parsed.data) : { error: "NOT_AUTHORIZED" };
 }
 // Call only after acquiring the exclusive loopback listener and checking
 // the owner directory. Expose only the routes in this physical worktree.

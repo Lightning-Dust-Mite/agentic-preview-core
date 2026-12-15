@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { isDeepStrictEqual } from "node:util";
 import http from "node:http";
+import * as journal from "./lifecycle.js";
 import { mkdirSync, lstatSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
 import { z } from "zod";
@@ -48,7 +49,7 @@ async function prepare(services, requireOnline) {
   const routes = await Promise.all(
     services.map(async (service) => {
       try {
-        return await register(service);
+        return await register(service, journal);
       } catch {
         if (requireOnline) throw Error("SERVICE_OFFLINE");
         return {
@@ -69,8 +70,20 @@ async function prepare(services, requireOnline) {
     const marker = directory + "/suspended-" + aud;
     const action = route.action;
     let suspended = !!lstatSync(marker, { throwIfNoEntry: false });
-    route.action = async (op) => {
+    route.action = async (op, target) => {
       if (op === "suspend") {
+        const current = route.current?.();
+        if (target?.id) {
+          if (
+            !current ||
+            target.id !== current.id ||
+            target.generation !== current.generation
+          )
+            return { error: "STALE_GENERATION" };
+          const durable = journal.observe(current);
+          if (!durable.binding || durable.desired !== "stopped")
+            return { error: "NOT_AUTHORIZED" };
+        }
         suspended = true;
         route.restrict([]);
         if (!lstatSync(marker, { throwIfNoEntry: false }))
@@ -83,7 +96,11 @@ async function prepare(services, requireOnline) {
       if (suspended)
         return ["publish", "update", "share"].includes(op)
           ? { error: "REVIEW_SUSPENDED" }
-          : { name, state: "suspended" };
+          : {
+              name,
+              state: "suspended",
+              ...(route.current?.() ? { lifecycle: route.current() } : {}),
+            };
       return action(op);
     };
   }
@@ -96,6 +113,7 @@ async function listen(team, services, routes, listeners, accepting) {
   server.listen(48971, "127.0.0.1");
   await once(server, "listening");
   listeners.push(server);
+  journal.recoverRoutes();
   for (const socket of new Set(services.map((s) => socketPath(s.root)))) {
     const local = routes.filter((r) => socketPath(r.service.root) === socket);
     listeners.push(await listenLocal(local, accepting));
@@ -252,10 +270,14 @@ try {
     await (await import("./provider/start.js")).selfHosted(serve);
   else if (op === "mcp") await mcp();
   else {
+    const query =
+      op === "suspend" && rest.length === 2
+        ? { op, name, id: rest[0], generation: rest[1] }
+        : { op, name };
     const result =
-      rest.length || !input.safeParse({ op, name }).success
+      (rest.length && !query.id) || !input.safeParse(query).success
         ? { error: "INVALID_ARGUMENT", operations }
-        : await rpc({ op, name });
+        : await rpc(query);
     out(result);
     if (result.error) process.exitCode = 1;
   }
