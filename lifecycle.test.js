@@ -381,3 +381,96 @@ test("journal publishes before admission, enforces stop after crash and fences r
   child.kill();
   await once(child, "exit");
 });
+
+test("v1 device stop reports local detach only after real gateway close", async (t) => {
+  const { managed } = await import("./device.js");
+  const { generateKeyPair, exportSPKI } = await import("jose");
+  const { publicKey } = await generateKeyPair("ES256");
+  const app = http.createServer().listen(0, "127.0.0.1");
+  await once(app, "listening");
+  t.after(() => app.close());
+  const file = join(sandbox, "device-v1.json");
+  const device = crypto.randomUUID();
+  writeFileSync(
+    file,
+    JSON.stringify({
+      management: "control.example.test",
+      previewDomain: "preview.example.test",
+      token: "z".repeat(43),
+      device,
+      publicKey: await exportSPKI(publicKey),
+      service: {
+        name: "v1",
+        pid: process.pid,
+        branch: "main",
+        root: process.cwd(),
+        port: app.address().port,
+        seconds: 300,
+      },
+    }),
+    { mode: 0o600 },
+  );
+  const id = crypto.randomUUID(),
+    generation = crypto.randomUUID(),
+    expires = Math.floor(Date.now() / 1000) + 300;
+  const now = new Date().toISOString();
+  const receipt = (state) => ({
+    version: 1,
+    id,
+    generation,
+    purpose: "live-review",
+    exposure: "managed",
+    binding: null,
+    desired: state === "active" ? "active" : "stopped",
+    access: state === "active" ? "unverified" : "revoked",
+    cleanup: state,
+    reason: state === "active" ? null : "stopped",
+    nextAction:
+      state === "active" ? "stop" : state === "pending" ? "retry" : "none",
+    createdAt: now,
+    observedAt: now,
+    expires: new Date(expires * 1000).toISOString(),
+    retryAt: null,
+    resources: ["route", "device-binding"].map((kind) => ({
+      kind,
+      id: kind === "route" ? id : generation,
+      ownership: "exclusive",
+      outcome: state === "verified" ? "released" : state,
+    })),
+  });
+  const events = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    const action = url.split("/").pop();
+    const body = JSON.parse(options.body);
+    events.push(action);
+    if (action === "publish")
+      return Response.json({
+        id,
+        generation,
+        host: id + ".preview.example.test",
+        expires,
+        routed: false,
+        lifecycle: receipt("active"),
+      });
+    if (action === "heartbeat") {
+      assert.deepEqual(body, { id, generation, healthy: false });
+      return Response.json({ expires, routed: false });
+    }
+    assert.deepEqual(body, { id, generation });
+    if (action === "stop")
+      return Response.json({ stopped: true, lifecycle: receipt("pending") });
+    assert.equal(action, "detached");
+    assert.equal(existsSync(socketPath(".")), false);
+    const probe = http.createServer().listen(48971, "127.0.0.1");
+    await once(probe, "listening");
+    probe.close();
+    assert.equal(app.listening, true);
+    return Response.json({ detached: true, lifecycle: receipt("verified") });
+  });
+  const stop = await managed(file);
+  const result = await stop();
+  assert.deepEqual(result.lifecycle, receipt("verified"));
+  assert.deepEqual(await stop(), result);
+  assert.deepEqual(events, ["publish", "heartbeat", "stop", "detached"]);
+  assert.equal(app.listening, true);
+});
