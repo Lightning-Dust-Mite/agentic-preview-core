@@ -79,6 +79,41 @@ claude mcp add --scope local preview -- preview mcp
 
 Ask Codex or Claude Code to “List approved previews in this worktree. If workshop is authorized, publish it and report its URL, expiry and remote health. Wait until I finish reviewing before stopping it.” Approve only the necessary local tool calls. A sandbox may block the connector socket. Do not weaken sandbox permissions or grant a general shell to work around that. The tools have no API to add a host, port, reviewer, worktree or credential.
 
+## Track and recover a preview
+
+For a **local check** without a connector or cloud account, start your app on IPv4 loopback. From the Git root on a named branch, run `preview local workshop PID` in an owner terminal. Replace `PID` with the app’s process ID. PeekFinch checks that the process belongs to you and has one loopback listener, then records a 30-minute reference. Continue using the app’s original local address. This creates no public link. An agent with an existing self-hosted connector can use `preview check workshop` for an approved running app instead. This uses the service’s configured lifetime.
+
+A local check and a published review can share a name. Match the purpose and generation before stopping anything. Run these commands from the approved worktree root. Replace `ID` and `GENERATION` with the two UUIDs from the same entry. All results are JSON.
+
+```sh
+preview list --all
+preview inspect ID
+preview cleanup ID GENERATION --dry-run
+```
+
+To request cleanup, run `preview cleanup ID GENERATION --apply`, then `preview inspect ID`. With MCP use `preview_history`, `preview_inspect` and `preview_cleanup`. The last tool defaults to a dry run. Set `apply` to `true` only for the intended generation. A stale generation cannot stop its replacement. The original named `stop` acts on the current connected preview.
+
+| Observation | What to do |
+| --- | --- |
+| `access: local` | The reference tracks a borrowed application. Cleanup releases the reference and leaves the app running. |
+| `access: unverified` | Check the preview in a separate authorized browser. |
+| `access: unknown` | Reachability is uncertain. For urgent revocation use the trusted Access or managed owner controls. |
+| `access: revoked` and `cleanup: pending` | Access has stopped at the reporting authority. Inspect the outstanding resources and retry deadline. |
+| `cleanup: action-required` | Have the owner inspect the service and provider. Keep the journal intact. |
+| `cleanup: verified` | This generation’s recorded references have been released or intentionally retained. A shared tunnel, device resources and borrowed app may still be running. |
+
+For a deleted checkout, use `preview owner-history` in a trusted interactive owner terminal. Use `preview owner-cleanup ID GENERATION --dry-run` to inspect, then `--apply` to request the same limited operation. There is no agent tool for machine-wide inventory. Keep the owner account and terminal outside the agent sandbox.
+
+A connected self-hosted service checks for stop requests while running. After a crash, restart the trusted connector to recover old in-memory routes once it holds the exclusive gateway. The route receipt covers this preview only. Use the [provider rollback guide](provider/README.md#stop-or-dismantle) for a full device teardown. A bound review retires its Access audience after stop. Use a freshly approved audience for another review.
+
+Managed acknowledgement requires confirmed local shutdown. An owner with the same paired device at `~/.preview-local/device.json` can run `preview retry ID GENERATION` after `retryAt` to resend a proven detachment without starting the app. A managed startup also checks up to four eligible detached entries. Missing proof, a different device or an unconfirmed supervisor exit requires owner inspection. A missing socket alone proves nothing about cleanup.
+
+### Local receipt storage
+
+The version 1 journal at `~/.preview-local/lifecycle.sqlite` is private to the operator. It stores names, hashed worktree and service identifiers, optional revision and review metadata, timestamps and resource outcomes. It omits source, request bodies, credentials, raw paths and preview URLs. No local check or self-hosted inventory is uploaded. Keep the directory outside all checkouts.
+
+At most 256 records are retained. New allocations compact verified receipts older than 24 hours and may reclaim the oldest verified receipt at capacity. Unfinished work remains until resolved. A full or unreadable journal blocks new publications. Preserve it and resolve outstanding work before removal. Existing installations start with an empty history. Stop existing connectors before upgrading or rolling back. An older binary cannot reconcile these receipts. Uninstall leaves private state and suspension markers in place.
+
 ## Boundaries
 
 - HTTP requests have a 1 MiB body limit. Cookies, authorization, redirects and most headers are deliberately not forwarded. Same-origin resources and external script files work best. Avoid applications needing authenticated upstream state, third-party embeds or service workers. Connections close within 60 seconds. Expect reconnects for SSE.
