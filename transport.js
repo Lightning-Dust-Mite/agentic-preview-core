@@ -179,7 +179,8 @@ export async function supervise(server, executable, credential, cancelled) {
   function gone(code, signal) {
     if (settled) return;
     settled = true;
-    if (signal || code !== 0) {
+    let confirmed = !signal && code === 0;
+    if (!confirmed) {
       console.error("TUNNEL_EXIT_UNCONFIRMED");
       process.exitCode = 1;
     }
@@ -188,12 +189,13 @@ export async function supervise(server, executable, credential, cancelled) {
     try {
       rmSync(root, { recursive: true, force: true });
     } catch {
+      confirmed = false;
       console.error("TUNNEL_CLEANUP_FAILED");
       process.exitCode = 1;
     }
     closing = true;
     pending?.resolve(false);
-    ended.resolve();
+    ended.resolve(confirmed);
   }
   owner.once("exit", gone);
   owner.once("close", gone);

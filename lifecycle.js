@@ -76,6 +76,9 @@ const entry = z.strictObject({
   url: digest.nullable(),
   audience: digest.nullable(),
   device: digest.nullable(),
+  managedState: z
+    .enum(["allocating", "attached", "detached", "unknown"])
+    .nullable(),
   revision: revision.nullable(),
   record: lifecycle,
 });
@@ -190,7 +193,7 @@ function intent(record, reason) {
   const result = {
     ...record,
     desired: "stopped",
-    access: "unknown",
+    access: record.access === "revoked" ? "revoked" : "unknown",
     cleanup: "pending",
     reason: reason === "review" ? reason : (record.reason ?? reason),
     nextAction: "retry",
@@ -245,6 +248,7 @@ export function allocate(s, exposure, expires, device = null) {
         db.prepare("DELETE FROM receipts WHERE id=?").run(r.id);
         count--;
       } else if (
+        exposure !== "managed" &&
         item.record.cleanup !== "verified" &&
         item.scope === current &&
         item.name === s.name &&
@@ -294,6 +298,7 @@ export function allocate(s, exposure, expires, device = null) {
       url: s.host ? hash("https://" + s.host) : null,
       audience,
       device,
+      managedState: managed ? "allocating" : null,
       revision: s.revision ?? null,
     });
     db.prepare("INSERT INTO receipts VALUES(?,?)").run(
@@ -387,7 +392,8 @@ export function cleanup(root, id, generation, apply) {
   return transaction(apply, (db) => {
     const item = inspectTarget(db, root, id, generation);
     if (!apply) return snapshot(item.record, Date.now());
-    if (item.record.cleanup === "verified") return item.record;
+    if (item.record.cleanup === "verified" || item.managedState === "unknown")
+      return item.record;
     item.record = intent(item.record, "stopped");
     return save(db, item);
   });
@@ -436,3 +442,111 @@ function review(c, operation) {
 export const bindReview = (c) => review(c, "bind");
 export const inspectReview = (c) => review(c, "inspect");
 export const requestSuspension = (c) => review(c, "suspend");
+
+// A local intent exists before contacting the control plane. Replace its temporary
+// identity only once and only with a complete authenticated lease response.
+export const deviceScope = ({ management, device }) => hash(management, device);
+function managedReceipt(target, value) {
+  const r = lifecycle.parse(value);
+  if (
+    r.id !== target.id ||
+    r.generation !== target.generation ||
+    r.exposure !== "managed" ||
+    r.purpose !== "live-review" ||
+    r.binding !== null
+  )
+    fail("STALE_GENERATION");
+  return r;
+}
+export function attachManaged(reservation, publication) {
+  return transaction(true, (db) => {
+    const item = exact(db, reservation.id, reservation.generation);
+    if (
+      item.managedState !== "allocating" ||
+      !item.device ||
+      item.record.desired !== "active"
+    )
+      fail("STALE_GENERATION");
+    const record = managedReceipt(publication, publication.lifecycle);
+    if (
+      record.desired !== "active" ||
+      record.cleanup !== "active" ||
+      record.access !== "unverified" ||
+      Date.parse(record.expires) < publication.expires * 1000
+    )
+      fail("STALE_GENERATION");
+    item.record = record;
+    item.managedState = "attached";
+    return save(db, item, reservation.id);
+  });
+}
+// Only a confirmed supervisor exit and local close can set this durable proof.
+// A subsequent device process may retry the acknowledgement, never infer proof.
+export function detachManaged(target, confirmed) {
+  return transaction(true, (db) => {
+    const item = exact(db, target.id, target.generation);
+    if (!item.device || !item.managedState) fail("NOT_AUTHORIZED");
+    item.record = intent(item.record, "stopped");
+    if (confirmed && item.managedState === "attached")
+      item.managedState = "detached";
+    else {
+      item.managedState = "unknown";
+      item.record.cleanup = "action-required";
+      item.record.nextAction = "inspect";
+    }
+    return save(db, item);
+  });
+}
+export function pendingManaged(device) {
+  return transaction(false, (db) =>
+    all(db)
+      .filter(
+        (item) =>
+          item.device === device &&
+          item.managedState === "detached" &&
+          item.record.cleanup !== "verified",
+      )
+      .map((item) => item.record),
+  );
+}
+export function managedFeedback(target, value, retryAt = null) {
+  return transaction(true, (db) => {
+    const item = exact(db, target.id, target.generation);
+    if (!item.managedState || item.record.desired !== "stopped")
+      fail("STALE_GENERATION");
+    if (item.record.cleanup === "verified") return item.record;
+    if (value) {
+      const r = managedReceipt(target, value);
+      if (
+        r.desired !== "stopped" ||
+        r.access !== "revoked" ||
+        r.cleanup === "active"
+      )
+        fail("STALE_GENERATION");
+      if (
+        r.cleanup === "verified" &&
+        (item.managedState !== "detached" ||
+          !r.resources.some(
+            (ref) =>
+              ref.kind === "device-binding" &&
+              ref.id === r.generation &&
+              ref.outcome === "released",
+          ) ||
+          !r.resources.some(
+            (ref) =>
+              ref.kind === "route" &&
+              ref.id === r.id &&
+              ref.outcome === "released",
+          ))
+      )
+        fail("STALE_GENERATION");
+      item.record = r;
+      if (item.managedState !== "detached") {
+        item.record.cleanup = "action-required";
+        item.record.nextAction = "inspect";
+      }
+    }
+    item.record.retryAt = retryAt;
+    return save(db, item);
+  });
+}

@@ -186,3 +186,117 @@ test("CLI and stdio MCP offline results agree and cannot escape the physical wor
     await client.close();
   }
 });
+
+function managedFixture() {
+  const device = j.deviceScope({
+    management: "management.example.test",
+    device: randomUUID(),
+  });
+  const pending = j.allocate(
+    { root, name: "workshop" },
+    "managed",
+    Date.now() + 90000,
+    device,
+  );
+  const id = randomUUID(),
+    generation = randomUUID();
+  const target = { id, generation };
+  const lifecycle = {
+    ...pending,
+    ...target,
+    access: "unverified",
+    resources: [
+      { kind: "route", id, ownership: "exclusive", outcome: "active" },
+      {
+        kind: "device-binding",
+        id: generation,
+        ownership: "exclusive",
+        outcome: "active",
+      },
+      {
+        kind: "application",
+        id: generation,
+        ownership: "borrowed",
+        outcome: "unknown",
+      },
+      { kind: "tunnel", id, ownership: "shared", outcome: "retained" },
+    ],
+  };
+  const pub = {
+    ...target,
+    lifecycle,
+    expires: Math.floor(Date.parse(lifecycle.expires) / 1000),
+  };
+  const receipt = (complete) => ({
+    ...lifecycle,
+    desired: "stopped",
+    access: "revoked",
+    cleanup: complete ? "verified" : "pending",
+    reason: "stopped",
+    nextAction: complete ? "none" : "retry",
+    resources: lifecycle.resources.map((r) => ({
+      ...r,
+      outcome:
+        r.ownership !== "exclusive"
+          ? "retained"
+          : complete
+            ? "released"
+            : "pending",
+    })),
+  });
+  return { pub, pending, device, receipt, target };
+}
+test("managed stop is not a local receipt and failed readback remains recoverable", async () => {
+  const { retryDetached } = await import("./device.js");
+  const { pub, pending, device, receipt, target } = managedFixture();
+  assert.throws(
+    () => j.attachManaged(pending, { ...pub, generation: randomUUID() }),
+    /STALE_GENERATION/,
+  );
+  assert.throws(() =>
+    j.attachManaged(pending, {
+      ...pub,
+      lifecycle: { ...pub.lifecycle, token: "unexpected" },
+    }),
+  );
+  const live = j.attachManaged(pending, pub);
+  assert.deepEqual(live, pub.lifecycle);
+  j.requestStop(live, "stopped");
+  assert.throws(
+    () => j.managedFeedback(live, receipt(true)),
+    /STALE_GENERATION/,
+  );
+  j.detachManaged(live, true);
+  j.managedFeedback(live, receipt(false));
+  assert.equal(j.pendingManaged(device).length, 1);
+  const events = [];
+  const call = async (op, data) => {
+    events.push(op);
+    assert.deepEqual(data, target);
+    return op === "stop"
+      ? { stopped: true, lifecycle: receipt(false) }
+      : { detached: true, lifecycle: receipt(true) };
+  };
+  await retryDetached(call, "different");
+  assert.deepEqual(events, []);
+  await retryDetached(call, device);
+  await retryDetached(call, device);
+  assert.deepEqual(events, ["stop", "detached"]);
+  assert.deepEqual(j.observe(live), receipt(true));
+});
+test("unconfirmed managed exit cannot be acknowledged or reclaimed after restart", () => {
+  const { pub, pending, device, receipt } = managedFixture();
+  const live = j.attachManaged(pending, pub);
+  j.detachManaged(live, false);
+  assert.equal(
+    j.managedFeedback(live, receipt(false)).cleanup,
+    "action-required",
+  );
+  assert.throws(
+    () => j.managedFeedback(live, receipt(true)),
+    /STALE_GENERATION/,
+  );
+  j.recoverRoutes();
+  assert.deepEqual(j.pendingManaged(device), []);
+  assert.equal(j.observe(live).cleanup, "action-required");
+});
