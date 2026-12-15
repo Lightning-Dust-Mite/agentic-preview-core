@@ -19,7 +19,7 @@ process.env.HOME = home;
 test.after(() => rmSync(home, { recursive: true, force: true }));
 const journal = await import("../lifecycle.js");
 const { register } = await import("../registry.js");
-const { reconcile } = await import("./sync.js");
+const { poll, reconcile } = await import("./sync.js");
 const { provider } = await import("./provider.js");
 
 for (const platform of ["github", "gitlab"])
@@ -81,6 +81,7 @@ for (const platform of ["github", "gitlab"])
         deny = false,
         ignore = false,
         loseReply = false,
+        onList,
         note;
       const send = async (url, options) => {
         if (url.endsWith("/7"))
@@ -101,7 +102,10 @@ for (const platform of ["github", "gitlab"])
                   sha: head,
                 },
           );
-        if (options.method === "GET") return Response.json(note ? [note] : []);
+        if (options.method === "GET") {
+          onList?.();
+          return Response.json(note ? [note] : []);
+        }
         if (deny) return new Response(null, { status: 403 });
         assert.equal(options.method, note ? (gh ? "PATCH" : "PUT") : "POST");
         const reply = {
@@ -157,6 +161,22 @@ for (const platform of ["github", "gitlab"])
         assert.ok(note.body.includes(service.url));
         return { sync, route, config };
       }
+      // A local stop during a provider read must not strand the old link
+      // when no further events arrive for this still-open review.
+      const stopping = await publish();
+      const scheduled = [];
+      onList = () => stopping.route.stop();
+      poll(stopping.sync, (next) => scheduled.push(next));
+      await scheduled.shift()();
+      onList = undefined;
+      assert.equal(journal.observe(stopping.config).cleanup, "pending");
+      assert.ok(note.body.includes(stopping.config.url));
+      assert.equal(scheduled.length, 1);
+      await scheduled.shift()();
+      assert.equal(scheduled.length, 0);
+      assert.equal(journal.observe(stopping.config).cleanup, "verified");
+      assert.ok(!note.body.includes(stopping.config.url));
+
       const first = await publish();
       head = commit("second");
       deny = true;
@@ -207,6 +227,9 @@ for (const platform of ["github", "gitlab"])
       const second = await publish();
       closed = true;
       await assert.rejects(first.sync(), /STALE_GENERATION/);
+      poll(first.sync, (next) => scheduled.push(next));
+      await scheduled.shift()();
+      assert.equal(scheduled.length, 0);
       assert.ok(second.route.active());
       assert.ok(note.body.includes(head));
       rmSync(root, { recursive: true });

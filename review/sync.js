@@ -234,6 +234,8 @@ export async function reconcile(
   const comment = await api.upsert(
     message,
     () => {
+      // inspectBound rejects a superseded generation. A stop or expiry
+      // during the note read still needs a later withdrawal on this one.
       const current = inspectBound();
       if (result.state === service?.kind && published)
         requireRule(
@@ -241,7 +243,7 @@ export async function reconcile(
             current.desired !== "stopped" &&
             current.access !== "revoked" &&
             expires > Date.now(),
-          "STALE_GENERATION",
+          "PUBLICATION_CHANGED",
         );
     },
     withdraw,
