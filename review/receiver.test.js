@@ -99,6 +99,7 @@ test("signed GitHub HTTP delivery checks current head and persists deduplication
             head: oldHead,
           }),
           {
+            reviewNote: () => undefined,
             inspectReview: () => ({ access: "unknown", cleanup: "active" }),
             requestSuspension: () => {
               calls.push("intent");

@@ -70,6 +70,7 @@ test("offline closure durably records intent before a denied note edit and stays
     closed = true,
     deny = true;
   const journal = {
+    reviewNote: () => undefined,
     inspectReview: () => record,
     requestSuspension(scope) {
       assert.equal(scope.id, current.id);

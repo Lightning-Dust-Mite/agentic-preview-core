@@ -94,6 +94,7 @@ test("bind only the trusted generation and persist review suspension across chec
     j.bindReview({ ...cfg, url: "https://another.example.test" }),
   );
   assert.equal(j.bindReview(cfg).binding.number, 7);
+  j.publishedNote(cfg, 41);
   assert.throws(() => j.bindReview({ ...cfg, number: 42 }), /BINDING_CONFLICT/);
   assert.throws(() => j.confirmWithdrawal(cfg, 41), /STALE_GENERATION/);
   rmSync(root, { recursive: true });
@@ -411,5 +412,5 @@ test("legacy route-only proof remains pending through receipt compaction", async
     j.inspectReview(c).resources.find((r) => r.kind === "review").outcome,
     "pending",
   );
-  assert.equal(j.confirmWithdrawal(c, 123).cleanup, "verified");
+  assert.throws(() => j.confirmWithdrawal(c, 123), /BINDING_CONFLICT/);
 });

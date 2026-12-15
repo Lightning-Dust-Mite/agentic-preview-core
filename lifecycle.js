@@ -81,6 +81,7 @@ const entry = z.strictObject({
     .nullable(),
   revision: revision.nullable(),
   reviewBot: z.int().positive().optional(),
+  reviewNote: z.int().positive().nullable().optional(),
   withdrawnNote: z.int().positive().optional(),
   record: lifecycle,
 });
@@ -417,7 +418,7 @@ export function cleanup(root, id, generation, apply) {
 }
 
 function review(c, operation, comment) {
-  return transaction(operation !== "inspect", (db) => {
+  return transaction(!["inspect", "note"].includes(operation), (db) => {
     const item = exact(db, c.id, c.generation);
     const r = item.record;
     const { provider, projectId, number, head } = c;
@@ -455,6 +456,28 @@ function review(c, operation, comment) {
       (item.reviewBot && item.reviewBot !== c.botId)
     )
       fail("BINDING_CONFLICT");
+    if (operation === "note")
+      return (
+        item.reviewNote ??
+        item.withdrawnNote ??
+        (item.reviewNote === null ? null : undefined)
+      );
+    if (operation === "publishing") {
+      if (
+        item.reviewNote !== undefined ||
+        item.withdrawnNote ||
+        r.desired !== "active"
+      )
+        fail("BINDING_CONFLICT");
+      item.reviewNote = null;
+      return save(db, item);
+    }
+    if (operation === "published") {
+      if (item.reviewNote && item.reviewNote !== comment)
+        fail("BINDING_CONFLICT");
+      item.reviewNote = z.int().positive().parse(comment);
+      return save(db, item);
+    }
     if (operation === "withdraw") {
       if (
         r.desired !== "stopped" ||
@@ -464,7 +487,10 @@ function review(c, operation, comment) {
         )
       )
         fail("STALE_GENERATION");
-      if (item.withdrawnNote && item.withdrawnNote !== comment)
+      if (
+        (item.reviewNote ?? item.withdrawnNote) !== comment ||
+        (item.withdrawnNote && item.withdrawnNote !== comment)
+      )
         fail("BINDING_CONFLICT");
       if (r.cleanup === "verified") return r;
       item.reviewBot = z.int().positive().parse(c.botId);
@@ -480,6 +506,9 @@ function review(c, operation, comment) {
 }
 export const bindReview = (c) => review(c, "bind");
 export const inspectReview = (c) => review(c, "inspect");
+export const reviewNote = (c) => review(c, "note");
+export const publishingNote = (c) => review(c, "publishing");
+export const publishedNote = (c, id) => review(c, "published", id);
 export const requestSuspension = (c) => review(c, "suspend");
 // Owner helper only, after independently reading back the final bot note.
 export const confirmWithdrawal = (c, comment) => review(c, "withdraw", comment);

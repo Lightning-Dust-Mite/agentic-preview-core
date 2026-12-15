@@ -181,11 +181,24 @@ export function provider(c, send = fetch) {
     }
     return own;
   }
-  async function upsert(message, recheck = () => {}, withdraw = false) {
+  async function upsert(message, recheck = () => {}, withdraw = false, proof) {
     const end = "<!-- /preview -->";
     const start = marker + "\n";
     let body = start + message + "\n" + end;
     const own = await findNote();
+    if (proof) {
+      // Never replace a removed or edited note with a fresh success receipt.
+      if (proof.id != null)
+        requireRule(own?.id === proof.id, "COMMENT_CONFLICT");
+      else if (!own) {
+        requireRule(
+          proof.create && proof.id === undefined,
+          "UNCONFIRMED_COMMENT",
+        );
+        proof.start();
+      }
+      if (own && proof.id == null) proof.remember(own.id);
+    }
     if (own) {
       const before = own.body;
       const offset = before.indexOf(start);
@@ -228,6 +241,7 @@ export function provider(c, send = fetch) {
         (!own || updated.id === own.id),
       "UNCONFIRMED_COMMENT",
     );
+    if (proof && !own) proof.remember(updated.id);
     if (withdraw) {
       // A successful PATCH/PUT response can precede a failed or stale read.
       // Re-read the unique bot-authored section on the same review.

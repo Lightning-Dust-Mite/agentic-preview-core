@@ -31,8 +31,17 @@ const c = {
   token: randomBytes(32).toString("hex"),
 };
 function lifecycle(purpose = "live-review") {
-  let state = { purpose, access: "unverified", cleanup: "active" };
+  let state = {
+    purpose,
+    desired: "active",
+    access: "unverified",
+    cleanup: "active",
+  };
   return {
+    bindReview: () => state,
+    publishingNote() {},
+    publishedNote() {},
+    reviewNote: () => undefined,
     inspectReview: () => state,
     requestSuspension: () =>
       (state = { ...state, access: "unknown", cleanup: "pending" }),
@@ -175,7 +184,7 @@ for (const platform of ["github", "gitlab"]) {
       let journal = lifecycle();
       let suspensions = 0,
         svc = active;
-      const sync = () =>
+      const sync = (bind = false) =>
         reconcile(
           config,
           api,
@@ -189,8 +198,9 @@ for (const platform of ["github", "gitlab"]) {
           },
           () => ({ head: sha, branch }),
           journal,
+          bind,
         );
-      await sync();
+      await sync(true);
       await sync();
       assert.match(items[1].body, /Mutable worktree/);
       assert.deepEqual(calls, ["POST"]);

@@ -176,6 +176,18 @@ for (const platform of ["github", "gitlab"])
       await assert.rejects(first.sync(), /PROVIDER_403/);
       assert.equal(status().cleanup, "pending");
       deny = false;
+      const original = note;
+      for (const changed of [
+        { ...note, body: note.body.split("\n").slice(1).join("\n") },
+        { ...note, id: 92 },
+        undefined,
+      ]) {
+        note = changed;
+        await assert.rejects(first.sync(), /COMMENT_CONFLICT/);
+        assert.equal(note, changed);
+        assert.equal(status().cleanup, "pending");
+      }
+      note = original;
       // A successful provider response with unchanged stored content proves nothing.
       ignore = true;
       await assert.rejects(first.sync(), /UNCONFIRMED_COMMENT/);

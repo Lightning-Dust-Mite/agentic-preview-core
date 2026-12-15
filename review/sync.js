@@ -245,6 +245,12 @@ export async function reconcile(
         );
     },
     withdraw,
+    {
+      id: journal.reviewNote(key),
+      create: bind && record.desired === "active",
+      start: () => journal.publishingNote(key),
+      remember: (id) => journal.publishedNote(key, id),
+    },
   );
   if (withdraw) record = journal.confirmWithdrawal(key, comment);
   return { ...result, access: record.access, cleanup: record.cleanup, comment };
