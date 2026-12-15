@@ -269,14 +269,14 @@ export async function managed(path) {
     const device = journal.deviceScope(cfg);
     await retryDetached(call, device);
     if (cancelled) throw Error("CANCELLED");
+    ipc = await listenLocal([{ service: s, action }], () => ready);
+    if (cancelled) throw Error("CANCELLED");
     record = journal.allocate(
       s,
       "managed",
       Date.now() + s.seconds * 1000,
       device,
     );
-    ipc = await listenLocal([{ service: s, action }], () => ready);
-    if (cancelled) throw Error("CANCELLED");
     pub = await call("publish", {
       lease,
       key: s.name,
