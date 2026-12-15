@@ -1,0 +1,131 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  mkdtempSync,
+  rmSync,
+  readFileSync,
+  writeFileSync,
+  mkdirSync,
+  statSync,
+} from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { randomUUID } from "node:crypto";
+
+const home = mkdtempSync(join(tmpdir(), "preview-ledger-"));
+process.env.HOME = home;
+const dir = join(home, ".preview-local");
+const file = join(dir, "lifecycle.sqlite");
+const root = join(home, "project");
+const service = {
+  name: "demo",
+  root,
+  seconds: 90,
+  host: "private.example.test",
+  aud: "a".repeat(64),
+  revision: "b".repeat(40),
+};
+const j = await import("./lifecycle.js");
+test.after(() => rmSync(home, { recursive: true, force: true }));
+test.beforeEach(() => {
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(root, { recursive: true });
+});
+function allocate(s = service) {
+  return j.allocate(s, "self-hosted", Date.now() + 90000);
+}
+test("read-only inspection and dry run, private storage and generation fence", () => {
+  assert.deepEqual(j.history(root), []);
+  assert.throws(() => statSync(dir));
+  const record = allocate();
+  assert.equal(record.version, 1);
+  assert.equal(record.purpose, "pinned-review");
+  assert.equal(record.exposure, "self-hosted");
+  assert.equal(statSync(file).mode & 0o077, 0);
+  const original = readFileSync(file);
+  assert.equal(
+    j.cleanup(root, record.id, record.generation, false).desired,
+    "active",
+  );
+  assert.deepEqual(readFileSync(file), original);
+  assert.throws(
+    () => j.cleanup(root, record.id, randomUUID(), true),
+    /STALE_GENERATION/,
+  );
+  assert.throws(
+    () => j.cleanup(home, record.id, record.generation, true),
+    /NOT_AUTHORIZED/,
+  );
+  assert.equal(
+    j.cleanup(root, record.id, record.generation, true).cleanup,
+    "pending",
+  );
+  const done = j.released(record);
+  assert.equal(done.access, "revoked");
+  assert.equal(done.cleanup, "verified");
+  assert.deepEqual(j.cleanup(root, record.id, record.generation, true), done);
+  const replacement = allocate();
+  assert.notEqual(record.generation, replacement.generation);
+  assert.equal(
+    j.cleanup(root, record.id, record.generation, true).cleanup,
+    "verified",
+  );
+  assert.equal(j.observe(replacement).desired, "active");
+  for (const text of [root, service.host, service.aud])
+    assert.equal(original.includes(text), false);
+});
+test("bind only the trusted generation and persist review suspension across checkout removal", () => {
+  const record = allocate();
+  const cfg = {
+    root,
+    name: service.name,
+    url: "https://" + service.host,
+    id: record.id,
+    generation: record.generation,
+    provider: "github",
+    projectId: "123",
+    number: 7,
+    head: service.revision,
+  };
+  assert.throws(() => j.bindReview({ ...cfg, head: "c".repeat(40) }));
+  assert.throws(() =>
+    j.bindReview({ ...cfg, url: "https://another.example.test" }),
+  );
+  assert.equal(j.bindReview(cfg).binding.number, 7);
+  assert.throws(() => j.bindReview({ ...cfg, number: 42 }), /BINDING_CONFLICT/);
+  rmSync(root, { recursive: true });
+  assert.equal(j.requestSuspension(cfg).cleanup, "pending");
+  assert.equal(j.inspectReview(cfg).desired, "stopped");
+  assert.equal(j.requestSuspension(cfg).cleanup, "pending");
+  mkdirSync(root);
+  assert.deepEqual(j.history(root), []);
+  j.released(record);
+  assert.equal(j.requestSuspension(cfg).cleanup, "verified");
+  allocate({ ...service, aud: "c".repeat(64) });
+  assert.throws(() => j.requestSuspension(cfg), /STALE_GENERATION/);
+});
+test("local borrowed checks never own a process or affect simultaneous review", () => {
+  const local = j.allocate(
+    { name: service.name, root, seconds: 30 },
+    "local",
+    Date.now() + 30000,
+  );
+  const review = allocate();
+  assert.equal(local.access, "local");
+  assert.equal(local.purpose, "agent-check");
+  assert.deepEqual(
+    local.resources.map((r) => r.ownership),
+    ["borrowed"],
+  );
+  assert.equal(
+    j.cleanup(root, local.id, local.generation, true).resources[0].outcome,
+    "retained",
+  );
+  assert.equal(j.observe(review).desired, "active");
+});
+test("corrupt or insecure journal prevents new publication without replacing evidence", () => {
+  allocate();
+  writeFileSync(file, "broken");
+  assert.throws(() => allocate(), /JOURNAL_UNAVAILABLE/);
+  assert.equal(readFileSync(file, "utf8"), "broken");
+});
