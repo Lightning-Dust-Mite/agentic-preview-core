@@ -3,6 +3,7 @@ import { importSPKI, jwtVerify } from "jose";
 import { z } from "zod";
 import { mkdirSync, realpathSync } from "node:fs";
 import { listenLocal } from "./ipc.js";
+import * as journal from "./lifecycle.js";
 import { retryDeadline } from "./provider/cloudflare.js";
 import {
   checkDir,
@@ -150,6 +151,60 @@ export function leaseResult(status, op, redeemAfter, now = Date.now()) {
   return status;
 }
 
+// A retry can acknowledge only a previously observed local detachment.
+export async function retryDetached(call, device, selected) {
+  const pending = journal
+    .pendingManaged(device)
+    .filter(
+      (r) =>
+        !selected ||
+        (r.id === selected.id && r.generation === selected.generation),
+    )
+    .filter((r) => !(Date.parse(r.retryAt) > Date.now()))
+    .sort((a, b) => a.observedAt.localeCompare(b.observedAt));
+  if (selected && !pending.length) throw Error("NO_RETRY_AUTHORITY");
+  for (const record of pending.slice(0, 4)) {
+    const target = { id: record.id, generation: record.generation };
+    try {
+      const stop = await call("stop", target);
+      if (stop.stopped !== true || !stop.lifecycle)
+        throw Error("STOP_UNCONFIRMED");
+      const state = journal.managedFeedback(record, stop.lifecycle);
+      if (state.cleanup !== "verified") {
+        const ack = await call("detached", target);
+        if (ack.detached !== true || !ack.lifecycle)
+          throw Error("STOP_UNCONFIRMED");
+        journal.managedFeedback(record, ack.lifecycle);
+      }
+    } catch (error) {
+      journal.managedFeedback(
+        record,
+        null,
+        error.retryAt ?? new Date(Date.now() + 60000).toISOString(),
+      );
+      if (selected || error.retryAt) throw error;
+    }
+  }
+}
+export async function retryDevice(id, generation) {
+  checkDir(directory);
+  const cfg = privateJSON(directory + "/device.json", settings);
+  const target = {
+    id: z.uuid().parse(id),
+    generation: z.uuid().parse(generation),
+  };
+  const record = journal.observe(target);
+  if (record.exposure !== "managed") throw Error("NO_RETRY_AUTHORITY");
+  if (record.cleanup === "verified") return record;
+  if (Date.parse(record.retryAt) > Date.now())
+    throw Object.assign(Error("MANAGED_429"), { retryAt: record.retryAt });
+  await retryDetached(
+    api(cfg, new AbortController().signal),
+    journal.deviceScope(cfg),
+    target,
+  );
+  return journal.observe(target);
+}
 export async function managed(path) {
   const cfg = privateJSON(path, settings);
   const s =
@@ -166,7 +221,11 @@ export async function managed(path) {
   const lease = randomUUID();
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   checkDir(directory);
-  let pub,
+  let record,
+    versioned = false,
+    opening = false,
+    watch,
+    pub,
     route,
     acquired,
     connection,
@@ -207,8 +266,17 @@ export async function managed(path) {
   process.once("SIGINT", interrupt);
   process.once("SIGTERM", interrupt);
   try {
+    const device = journal.deviceScope(cfg);
+    await retryDetached(call, device);
+    if (cancelled) throw Error("CANCELLED");
     ipc = await listenLocal([{ service: s, action }], () => ready);
     if (cancelled) throw Error("CANCELLED");
+    record = journal.allocate(
+      s,
+      "managed",
+      Date.now() + s.seconds * 1000,
+      device,
+    );
     pub = await call("publish", {
       lease,
       key: s.name,
@@ -229,10 +297,15 @@ export async function managed(path) {
     )
       throw Error("INVALID_BINDING");
     acquired = pub.id;
+    if (pub.generation !== undefined || pub.lifecycle !== undefined) {
+      record = journal.attachManaged(record, pub);
+      versioned = true;
+    }
     if (cancelled) throw Error("CANCELLED");
     if (generation !== (await identity(s))) throw Error("OWNER_CHANGED");
     route = await register({ ...s, host, reviewers: ["device"] });
     if (cfg.tunnel) {
+      opening = true;
       connection = await startTunnel(
         cfg.tunnel,
         pub,
@@ -241,6 +314,7 @@ export async function managed(path) {
         server,
         () => cancelled,
       );
+      opening = false;
       connection.exited.then(() => {
         if (shutdown || cancelled) return;
         cancelled = true;
@@ -264,6 +338,12 @@ export async function managed(path) {
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
     expiryTimer = setTimeout(stop, expires - Date.now());
+    watch = setInterval(() => {
+      try {
+        if (journal.observe(record).desired === "active") return;
+      } catch {}
+      stop();
+    }, 250);
     ready = true;
     console.log(JSON.stringify({ id: pub.id, ...status }));
     return stop;
@@ -279,6 +359,7 @@ export async function managed(path) {
   // publish/update paths after startup, even during a concurrent stop.
   async function action(op) {
     if (op === "stop") return stop();
+    if (op === "check") return { error: "NOT_AUTHORIZED" };
     if (op === "suspend") return { error: "MANAGED_REVIEW_UNSUPPORTED" };
     if (
       !route.active() ||
@@ -300,20 +381,60 @@ export async function managed(path) {
     ready = false;
     clearTimeout(timer);
     clearTimeout(expiryTimer);
+    clearInterval(watch);
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
+    try {
+      if (record) record = journal.requestStop(record, "stopped");
+    } catch {
+      /* Local denial must survive storage failure. */
+    }
     route?.stop();
     ipc?.close();
+    const target = versioned
+      ? { id: acquired, generation: record.generation }
+      : { id: acquired };
+    const revoked = acquired
+      ? call("stop", target).catch((error) => ({ error }))
+      : null;
     // Keep the denied gateway bound until our own tunnel is gone.
-    await connection?.stop();
-    server.close();
+    const exited = connection ? await connection.stop() : !opening;
+    const closed = new Promise((resolve) =>
+      server.close((error) => resolve(!error)),
+    );
     server.closeAllConnections();
-    if (!acquired) return;
+    const detached =
+      (await closed) && !ipc?.listening && !route?.active() && exited === true;
     try {
-      const result = await call("stop", { id: acquired });
-      if (result.stopped !== true) throw Error();
-      return { name: s.name, state: "stopped", managed: true };
+      if (record) record = journal.detachManaged(record, detached && versioned);
+      if (!acquired) return;
+      const result = await revoked;
+      if (result.error) throw result.error;
+      if (result.stopped !== true) throw Error("STOP_UNCONFIRMED");
+      if (versioned) {
+        if (!result.lifecycle) throw Error("STOP_UNCONFIRMED");
+        record = journal.managedFeedback(record, result.lifecycle);
+        if (!detached) throw Error("STOP_UNCONFIRMED");
+        const ack = await call("detached", target);
+        if (ack.detached !== true || !ack.lifecycle)
+          throw Error("STOP_UNCONFIRMED");
+        record = journal.managedFeedback(record, ack.lifecycle);
+      }
+      return {
+        name: s.name,
+        state: "stopped",
+        managed: true,
+        ...(versioned ? { lifecycle: record } : {}),
+      };
     } catch (error) {
+      try {
+        if (versioned)
+          record = journal.managedFeedback(
+            record,
+            null,
+            error.retryAt ?? new Date(Date.now() + 60000).toISOString(),
+          );
+      } catch {}
       const result = {
         error: "STOP_UNCONFIRMED",
         ...(error.retryAt ? { retryAt: error.retryAt } : {}),
@@ -330,7 +451,13 @@ export async function managed(path) {
     const healthy = connection ? await connection.ready() : false;
     if ((connection && !healthy) || shutdown || cancelled)
       throw Error("TUNNEL_OFFLINE");
-    const ack = await call("heartbeat", { id: pub.id, healthy });
+    record = journal.observe(record);
+    if (record.desired !== "active") throw Error("CANCELLED");
+    const ack = await call("heartbeat", {
+      id: pub.id,
+      healthy,
+      ...(versioned ? { generation: record.generation } : {}),
+    });
     if (
       !route.active() ||
       !(await route.owned()) ||
@@ -340,7 +467,10 @@ export async function managed(path) {
     if (shutdown || cancelled) throw Error("CANCELLED");
     validUntil = Math.min(expires, now + 30000);
     if (validUntil <= Date.now()) throw Error("EXPIRED");
+    record = journal.observe(record, true);
+    if (record.desired !== "active") throw Error("CANCELLED");
     status = managedStatus(s.name, pub, healthy, ack, expires);
+    if (versioned) status.lifecycle = record;
     timer = setTimeout(
       () =>
         beat().catch((error) => {

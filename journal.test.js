@@ -1,0 +1,416 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  mkdtempSync,
+  rmSync,
+  readFileSync,
+  writeFileSync,
+  mkdirSync,
+  statSync,
+  realpathSync,
+} from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { randomUUID } from "node:crypto";
+
+const home = realpathSync(mkdtempSync(join(tmpdir(), "preview-ledger-")));
+process.env.HOME = home;
+const dir = join(home, ".preview-local");
+const file = join(dir, "lifecycle.sqlite");
+const root = join(home, "project");
+const service = {
+  name: "demo",
+  root,
+  seconds: 90,
+  host: "private.example.test",
+  aud: "a".repeat(64),
+  revision: "b".repeat(40),
+};
+const j = await import("./lifecycle.js");
+test.after(() => rmSync(home, { recursive: true, force: true }));
+test.beforeEach(() => {
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(root, { recursive: true });
+});
+function allocate(s = service) {
+  return j.allocate(s, "self-hosted", Date.now() + 90000);
+}
+test("read-only inspection and dry run, private storage and generation fence", () => {
+  assert.deepEqual(j.history(root), []);
+  assert.throws(() => statSync(dir));
+  const record = allocate();
+  assert.equal(record.version, 1);
+  assert.equal(record.purpose, "pinned-review");
+  assert.equal(record.exposure, "self-hosted");
+  assert.equal(statSync(file).mode & 0o077, 0);
+  const original = readFileSync(file);
+  assert.equal(
+    j.cleanup(root, record.id, record.generation, false).desired,
+    "active",
+  );
+  assert.deepEqual(readFileSync(file), original);
+  assert.throws(
+    () => j.cleanup(root, record.id, randomUUID(), true),
+    /STALE_GENERATION/,
+  );
+  assert.throws(
+    () => j.cleanup(home, record.id, record.generation, true),
+    /NOT_AUTHORIZED/,
+  );
+  assert.equal(
+    j.cleanup(root, record.id, record.generation, true).cleanup,
+    "pending",
+  );
+  const done = j.released(record);
+  assert.equal(done.access, "revoked");
+  assert.equal(done.cleanup, "verified");
+  assert.deepEqual(j.cleanup(root, record.id, record.generation, true), done);
+  const replacement = allocate();
+  assert.notEqual(record.generation, replacement.generation);
+  assert.equal(
+    j.cleanup(root, record.id, record.generation, true).cleanup,
+    "verified",
+  );
+  assert.equal(j.observe(replacement).desired, "active");
+  for (const text of [root, service.host, service.aud])
+    assert.equal(original.includes(text), false);
+});
+test("bind only the trusted generation and persist review suspension across checkout removal", () => {
+  const record = allocate();
+  const cfg = {
+    root,
+    name: service.name,
+    url: "https://" + service.host,
+    id: record.id,
+    generation: record.generation,
+    provider: "github",
+    projectId: "123",
+    botId: 56,
+    number: 7,
+    head: service.revision,
+  };
+  assert.throws(() => j.bindReview({ ...cfg, head: "c".repeat(40) }));
+  assert.throws(() =>
+    j.bindReview({ ...cfg, url: "https://another.example.test" }),
+  );
+  assert.equal(j.bindReview(cfg).binding.number, 7);
+  j.publishedNote(cfg, 41);
+  assert.throws(() => j.bindReview({ ...cfg, number: 42 }), /BINDING_CONFLICT/);
+  assert.throws(() => j.confirmWithdrawal(cfg, 41), /STALE_GENERATION/);
+  rmSync(root, { recursive: true });
+  assert.equal(j.requestSuspension(cfg).cleanup, "pending");
+  assert.equal(j.inspectReview(cfg).desired, "stopped");
+  assert.equal(j.requestSuspension(cfg).cleanup, "pending");
+  mkdirSync(root);
+  assert.deepEqual(j.history(root), []);
+  j.released(record);
+  assert.equal(j.requestSuspension(cfg).cleanup, "pending");
+  assert.throws(
+    () => j.confirmWithdrawal({ ...cfg, generation: randomUUID() }, 41),
+    /STALE_GENERATION/,
+  );
+  assert.throws(
+    () => j.confirmWithdrawal({ ...cfg, botId: 23 }, 41),
+    /BINDING_CONFLICT/,
+  );
+  assert.equal(j.confirmWithdrawal(cfg, 41).cleanup, "verified");
+  assert.equal(j.requestSuspension(cfg).cleanup, "verified");
+  allocate({ ...service, aud: "c".repeat(64) });
+  assert.throws(() => j.requestSuspension(cfg), /STALE_GENERATION/);
+  assert.throws(() => j.confirmWithdrawal(cfg, 41), /STALE_GENERATION/);
+});
+test("local borrowed checks never own a process or affect simultaneous review", () => {
+  const local = j.allocate(
+    { name: service.name, root, seconds: 30 },
+    "local",
+    Date.now() + 30000,
+  );
+  const review = allocate();
+  assert.equal(local.access, "local");
+  assert.equal(local.purpose, "agent-check");
+  assert.deepEqual(
+    local.resources.map((r) => r.ownership),
+    ["borrowed"],
+  );
+  assert.equal(
+    j.cleanup(root, local.id, local.generation, true).resources[0].outcome,
+    "retained",
+  );
+  assert.equal(j.observe(review).desired, "active");
+});
+test("corrupt or insecure journal prevents new publication without replacing evidence", () => {
+  allocate();
+  writeFileSync(file, "broken");
+  assert.throws(() => allocate(), /JOURNAL_UNAVAILABLE/);
+  assert.equal(readFileSync(file, "utf8"), "broken");
+});
+
+test("CLI and stdio MCP offline results agree and cannot escape the physical worktree", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+  const { StdioClientTransport } =
+    await import("@modelcontextprotocol/sdk/client/stdio.js");
+  const cli = fileURLToPath(new URL("./cli.js", import.meta.url));
+  const env = { HOME: home, PATH: "/bin:/usr/bin:/usr/sbin" };
+  const run = (cwd, ...args) => {
+    try {
+      return JSON.parse(
+        execFileSync(process.execPath, [cli, ...args], { cwd, env }),
+      );
+    } catch (e) {
+      return JSON.parse(e.stdout);
+    }
+  };
+  const { id, generation } = allocate();
+  const list = run(root, "list", "--all");
+  assert.equal(list.previews[0].id, id);
+  assert.deepEqual(run(home, "history"), { previews: [] });
+  assert.deepEqual(run(home, "inspect", id), { error: "NOT_AUTHORIZED" });
+  assert.deepEqual(run(home, "cleanup", id, randomUUID(), "--apply"), {
+    error: "NOT_AUTHORIZED",
+  });
+  assert.deepEqual(run(root, "owner-history"), { error: "OWNER_REQUIRED" });
+  const client = new Client({ name: "fixture", version: "1" });
+  await client.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [cli, "mcp"],
+      cwd: root,
+      env,
+    }),
+  );
+  try {
+    const call = async (op, args = {}) =>
+      (await client.callTool({ name: "preview_" + op, arguments: args }))
+        .structuredContent;
+    assert.deepEqual(await call("history"), list);
+    assert.deepEqual(await call("inspect", { id }), run(root, "inspect", id));
+    assert.deepEqual(
+      await call("cleanup", { id, generation }),
+      run(root, "cleanup", id, generation, "--dry-run"),
+    );
+    assert.equal(
+      (await call("cleanup", { id, generation, apply: true })).lifecycle
+        .cleanup,
+      "pending",
+    );
+    assert.deepEqual(await call("inspect", { id }), run(root, "inspect", id));
+  } finally {
+    await client.close();
+  }
+});
+
+function managedFixture() {
+  const device = j.deviceScope({
+    management: "management.example.test",
+    device: randomUUID(),
+  });
+  const pending = j.allocate(
+    { root, name: "workshop" },
+    "managed",
+    Date.now() + 90000,
+    device,
+  );
+  const id = randomUUID(),
+    generation = randomUUID();
+  const target = { id, generation };
+  const lifecycle = {
+    ...pending,
+    ...target,
+    lastContact: null,
+    access: "unverified",
+    resources: [
+      { kind: "route", id, ownership: "exclusive", outcome: "active" },
+      {
+        kind: "device-binding",
+        id: generation,
+        ownership: "exclusive",
+        outcome: "active",
+      },
+      {
+        kind: "application",
+        id: generation,
+        ownership: "borrowed",
+        outcome: "unknown",
+      },
+      { kind: "tunnel", id, ownership: "shared", outcome: "retained" },
+    ],
+  };
+  const pub = {
+    ...target,
+    lifecycle,
+    expires: Math.floor(Date.parse(lifecycle.expires) / 1000),
+  };
+  const receipt = (complete) => ({
+    ...lifecycle,
+    lastContact: lifecycle.observedAt,
+    desired: "stopped",
+    access: "revoked",
+    cleanup: complete ? "verified" : "pending",
+    reason: "stopped",
+    nextAction: complete ? "none" : "retry",
+    resources: lifecycle.resources.map((r) => ({
+      ...r,
+      outcome:
+        r.ownership !== "exclusive"
+          ? "retained"
+          : complete
+            ? "released"
+            : "pending",
+    })),
+  });
+  return { pub, pending, device, receipt, target };
+}
+test("managed stop is not a local receipt and failed readback remains recoverable", async () => {
+  const { retryDetached } = await import("./device.js");
+  const { pub, pending, device, receipt, target } = managedFixture();
+  assert.throws(
+    () => j.attachManaged(pending, { ...pub, generation: randomUUID() }),
+    /STALE_GENERATION/,
+  );
+  assert.throws(() =>
+    j.attachManaged(pending, {
+      ...pub,
+      lifecycle: { ...pub.lifecycle, token: "unexpected" },
+    }),
+  );
+  const live = j.attachManaged(pending, pub);
+  assert.deepEqual(live, pub.lifecycle);
+  j.requestStop(live, "stopped");
+  assert.throws(
+    () => j.managedFeedback(live, receipt(true)),
+    /STALE_GENERATION/,
+  );
+  j.detachManaged(live, true);
+  j.managedFeedback(live, receipt(false));
+  assert.equal(j.pendingManaged(device).length, 1);
+  const events = [];
+  const call = async (op, data) => {
+    events.push(op);
+    assert.deepEqual(data, target);
+    return op === "stop"
+      ? { stopped: true, lifecycle: receipt(false) }
+      : { detached: true, lifecycle: receipt(true) };
+  };
+  await retryDetached(call, "different");
+  assert.deepEqual(events, []);
+  await retryDetached(call, device);
+  await retryDetached(call, device);
+  assert.deepEqual(events, ["stop", "detached"]);
+  assert.deepEqual(j.observe(live), receipt(true));
+});
+test("unconfirmed managed exit cannot be acknowledged or reclaimed after restart", () => {
+  const { pub, pending, device, receipt } = managedFixture();
+  const live = j.attachManaged(pending, pub);
+  j.detachManaged(live, false);
+  assert.equal(
+    j.managedFeedback(live, receipt(false)).cleanup,
+    "action-required",
+  );
+  assert.throws(
+    () => j.managedFeedback(live, receipt(true)),
+    /STALE_GENERATION/,
+  );
+  j.recoverRoutes();
+  assert.deepEqual(j.pendingManaged(device), []);
+  assert.equal(j.observe(live).cleanup, "action-required");
+});
+
+test("do not acknowledge early or cross the device or generation fence", async () => {
+  const { retryDetached } = await import("./device.js");
+  const { pub, pending, device, receipt, target } = managedFixture();
+  const live = j.attachManaged(pending, pub);
+  j.requestStop(live, "stopped");
+  j.detachManaged(live, true);
+  j.managedFeedback(live, receipt(false));
+  let count = 0;
+  const call = async () => {
+    count++;
+    throw Object.assign(Error("MANAGED_429"), {
+      retryAt: new Date(Date.now() + 60000).toISOString(),
+    });
+  };
+  await assert.rejects(
+    retryDetached(call, device, { ...target, generation: randomUUID() }),
+    /NO_RETRY_AUTHORITY/,
+  );
+  await assert.rejects(retryDetached(call, device, target), /MANAGED_429/);
+  await retryDetached(call, device);
+  assert.equal(count, 1);
+  assert.ok(Date.parse(j.observe(live).retryAt) > Date.now());
+});
+test("unsupported journal versions and capacity refuse new allocations but retain pending work", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const first = allocate();
+  const db = new DatabaseSync(file);
+  try {
+    db.exec("PRAGMA user_version=2");
+    assert.throws(() => allocate(), /JOURNAL_UNAVAILABLE/);
+    db.exec("PRAGMA user_version=1");
+    const row = JSON.parse(db.prepare("SELECT data FROM receipts").get().data);
+    const insert = db.prepare("INSERT INTO receipts VALUES (?,?)");
+    db.exec("BEGIN IMMEDIATE");
+    for (let n = 1; n < 256; n++) {
+      row.record.id = randomUUID();
+      row.record.generation = randomUUID();
+      row.name = "fixture-" + n;
+      insert.run(row.record.id, JSON.stringify(row));
+    }
+    db.exec("COMMIT");
+    assert.throws(() => allocate({ ...service, name: "full" }), /JOURNAL_FULL/);
+    assert.equal(j.history(root).length, 256);
+    assert.equal(
+      j.cleanup(root, first.id, first.generation, true).cleanup,
+      "pending",
+    );
+    j.released(first);
+    allocate({ ...service, name: "fits" });
+    assert.equal(j.history(root).length, 256);
+  } finally {
+    db.close();
+  }
+});
+
+test("legacy route-only proof remains pending through receipt compaction", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { id, generation } = allocate();
+  const c = {
+    id,
+    generation,
+    name: service.name,
+    root,
+    url: "https://" + service.host,
+    provider: "gitlab",
+    projectId: "14",
+    number: 5,
+    head: service.revision,
+    botId: 3,
+  };
+  j.bindReview(c);
+  j.released(c);
+  const db = new DatabaseSync(file);
+  try {
+    const row = JSON.parse(
+      db.prepare("SELECT data FROM receipts WHERE id=?").get(id).data,
+    );
+    delete row.reviewBot;
+    row.record.cleanup = "verified";
+    row.record.nextAction = "none";
+    row.record.observedAt = new Date(Date.now() - 86400001).toISOString();
+    row.record.resources.find((r) => r.kind === "review").outcome = "released";
+    db.prepare("UPDATE receipts SET data=? WHERE id=?").run(
+      JSON.stringify(row),
+      id,
+    );
+  } finally {
+    db.close();
+  }
+  allocate({ ...service, name: "other", aud: "c".repeat(64) });
+  assert.equal(j.inspectReview(c).cleanup, "pending");
+  assert.equal(
+    j.inspectReview(c).resources.find((r) => r.kind === "review").outcome,
+    "pending",
+  );
+  assert.throws(() => j.confirmWithdrawal(c, 123), /BINDING_CONFLICT/);
+});

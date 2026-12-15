@@ -11,6 +11,9 @@ import { listen, reconcile, transaction } from "./sync.js";
 const key = randomBytes(32);
 const binding = {
   provider: "github",
+  id: crypto.randomUUID(),
+  generation: crypto.randomUUID(),
+  head: "a".repeat(40),
   projectId: 4,
   repo: "owner/example",
   number: 2,
@@ -87,10 +90,23 @@ test("signed GitHub HTTP delivery checks current head and persists deduplication
     const db = new DatabaseSync(join(dir, "reviews.sqlite"));
     const server = await listen(binding, (digest) =>
       transaction(db, binding, digest, () =>
-        reconcile(binding, api, local, () => ({
-          branch: "topic",
-          head: oldHead,
-        })),
+        reconcile(
+          binding,
+          api,
+          local,
+          () => ({
+            branch: "topic",
+            head: oldHead,
+          }),
+          {
+            reviewNote: () => undefined,
+            inspectReview: () => ({ access: "unknown", cleanup: "active" }),
+            requestSuspension: () => {
+              calls.push("intent");
+              return { access: "unknown", cleanup: "pending" };
+            },
+          },
+        ),
       ),
     );
     try {
@@ -106,7 +122,7 @@ test("signed GitHub HTTP delivery checks current head and persists deduplication
       db.close();
     }
   }
-  assert.deepEqual(calls.slice(0, 2), ["get", "suspend"]);
+  assert.deepEqual(calls.slice(0, 2), ["intent", "suspend"]);
   assert.equal(calls.length, 3);
   assert.match(calls[2], new RegExp(actualHead));
   assert.ok(!calls[2].includes(binding.url));

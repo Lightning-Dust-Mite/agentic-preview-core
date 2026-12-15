@@ -18,6 +18,9 @@ const id = 37,
 const c = {
   provider: "github",
   projectId: id,
+  id: crypto.randomUUID(),
+  generation: crypto.randomUUID(),
+  head: sha,
   repo,
   botId,
   number,
@@ -27,7 +30,27 @@ const c = {
   url: "https://a.example.test",
   token: randomBytes(32).toString("hex"),
 };
+function lifecycle(purpose = "live-review") {
+  let state = {
+    purpose,
+    desired: "active",
+    access: "unverified",
+    cleanup: "active",
+  };
+  return {
+    bindReview: () => state,
+    publishingNote() {},
+    publishedNote() {},
+    reviewNote: () => undefined,
+    inspectReview: () => state,
+    requestSuspension: () =>
+      (state = { ...state, access: "unknown", cleanup: "pending" }),
+    confirm: () =>
+      (state = { ...state, access: "revoked", cleanup: "verified" }),
+  };
+}
 const active = {
+  lifecycle: { id: c.id, generation: c.generation },
   kind: "live-worktree",
   state: "published",
   url: c.url,
@@ -158,9 +181,10 @@ for (const platform of ["github", "gitlab"]) {
         return Response.json(items[1]);
       };
       const api = provider(config, send);
+      let journal = lifecycle();
       let suspensions = 0,
         svc = active;
-      const sync = () =>
+      const sync = (bind = false) =>
         reconcile(
           config,
           api,
@@ -169,15 +193,26 @@ for (const platform of ["github", "gitlab"]) {
             if (op === "get") return svc;
             assert.equal(op, "suspend");
             suspensions++;
+            journal.confirm();
             return { state: "suspended" };
           },
           () => ({ head: sha, branch }),
+          journal,
+          bind,
         );
-      await sync();
+      await sync(true);
       await sync();
       assert.match(items[1].body, /Mutable worktree/);
       assert.deepEqual(calls, ["POST"]);
-      svc = { ...active, kind: "git-tree", revision: sha };
+      journal = lifecycle("pinned-review");
+      config.id = crypto.randomUUID();
+      config.generation = crypto.randomUUID();
+      svc = {
+        ...active,
+        kind: "git-tree",
+        revision: sha,
+        lifecycle: { id: config.id, generation: config.generation },
+      };
       await sync();
       assert.match(items[1].body, /Committed static snapshot/);
       if (gh) remote.head.sha = "b".repeat(40);
@@ -186,7 +221,7 @@ for (const platform of ["github", "gitlab"]) {
       assert.ok(!items[1].body.includes(c.url));
       remote.state = gh ? "closed" : "merged";
       await sync();
-      assert.equal(suspensions, 2);
+      assert.equal(suspensions, 1); // Already revoked by the push.
       assert.equal(items.length, 2);
       assert.deepEqual(calls, ["POST", ...Array(3).fill(gh ? "PATCH" : "PUT")]);
       remote.state = gh ? "open" : "opened";
@@ -253,6 +288,7 @@ test("real parallel Git worktrees use their own branch and checkout", async (t) 
   const other = join(base, "other");
   git("worktree", "add", "-b", "other", other);
   const suspended = [];
+  const journal = lifecycle();
   const api = {
     read: async () => ({ closed: false, head: sha }),
     upsert: async () => 5,
@@ -261,6 +297,7 @@ test("real parallel Git worktrees use their own branch and checkout", async (t) 
     if (op === "get") return { ...active, url: config.url };
     assert.equal(op, "suspend");
     suspended.push(config.root);
+    journal.confirm();
     return { state: "suspended" };
   };
   const first = { ...c, root: base },
@@ -271,9 +308,13 @@ test("real parallel Git worktrees use their own branch and checkout", async (t) 
       url: "https://b.example.test",
     };
   for (const cfg of [first, second])
-    assert.equal((await reconcile(cfg, api, local)).state, "live-worktree");
+    assert.equal(
+      (await reconcile(cfg, api, local, undefined, journal)).state,
+      "live-worktree",
+    );
   assert.equal(
-    (await reconcile({ ...second, branch }, api, local)).state,
+    (await reconcile({ ...second, branch }, api, local, undefined, journal))
+      .state,
     "stale",
   );
   assert.deepEqual(suspended, [other]);
@@ -282,16 +323,59 @@ test("real parallel Git worktrees use their own branch and checkout", async (t) 
 test("never reports closure when the connector only stopped or went offline", async () => {
   const api = {
     read: async () => ({ closed: true }),
-    upsert: () => assert.fail("unconfirmed closure"),
+    upsert: (message) => {
+      assert.ok(!message.includes(c.url));
+      assert.match(message, /Access remains unverified/);
+      return 1;
+    },
   };
   for (const state of ["stopped", "offline", "published"]) {
-    await assert.rejects(
-      reconcile(c, api, (_, op) => {
-        if (op === "get") return active;
+    const result = await reconcile(
+      c,
+      api,
+      (_, op) => {
         assert.equal(op, "suspend");
         return { state };
-      }),
-      /SUSPEND_FAILED/,
+      },
+      undefined,
+      lifecycle(),
     );
+    assert.equal(result.state, "pending");
+    assert.equal(result.cleanup, "pending");
+    assert.equal(result.access, "unknown");
   }
 });
+
+for (const name of ["github", "gitlab"])
+  test(
+    name + " preserves surrounding text on the dedicated bot note",
+    async () => {
+      const marker = "<!-- preview:" + name + ":37:2 -->";
+      const own = {
+        id: 7,
+        [name === "github" ? "user" : "author"]: { id: botId },
+      };
+      const send = async (_, request) => {
+        if (request.method === "GET")
+          return Response.json(own.body ? [own] : []);
+        own.body = JSON.parse(request.body).body;
+        return Response.json(own);
+      };
+      const api = provider({ ...c, provider: name }, send);
+      await api.upsert("active");
+      own.body = "owner notes\n" + own.body + "\nfollow-up";
+      await api.upsert("closed");
+      assert.ok(own.body.startsWith("owner notes\n" + marker));
+      assert.ok(own.body.endsWith("\nfollow-up"));
+      assert.ok(own.body.includes("closed"));
+      assert.ok(!own.body.includes("active"));
+      own.body =
+        marker +
+        "\nPrivate preview suspended after review closure.\nowner note";
+      await api.upsert("new generation");
+      assert.ok(own.body.endsWith("\nowner note"));
+      own.body = marker + "\nmanual edit";
+      await assert.rejects(api.upsert("closed"), /COMMENT_CONFLICT/);
+      assert.equal(own.body, marker + "\nmanual edit");
+    },
+  );

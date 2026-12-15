@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   mkdtempSync,
   mkdirSync,
+  renameSync,
   writeFileSync,
   rmSync,
   symlinkSync,
@@ -10,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { register } from "./registry.js";
+import { register, socketPath } from "./registry.js";
 test("static review reads committed blobs and refuses symlinks", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "preview-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -50,6 +51,7 @@ test("static review reads committed blobs and refuses symlinks", async (t) => {
     seconds: 60,
   };
   writeFileSync(file, "dirty");
+  const socket = socketPath(root);
   const route = await register(service);
   assert.equal((await route.action("publish")).revision, service.revision);
   let result;
@@ -68,4 +70,14 @@ test("static review reads committed blobs and refuses symlinks", async (t) => {
     register({ ...service, revision: commit() }),
     /UNSUPPORTED_TREE/,
   );
+
+  const moved = root + "-moved";
+  renameSync(root, moved);
+  t.after(() => rmSync(moved, { recursive: true, force: true }));
+  mkdirSync(root);
+  assert.notEqual(socketPath(root), socket);
+  for (const op of ["get", "stop", "publish"])
+    assert.deepEqual(await route.action(op), { error: "NOT_AUTHORIZED" });
+  assert.equal(await route.owned(), false);
+  assert.equal(route.active(), false);
 });

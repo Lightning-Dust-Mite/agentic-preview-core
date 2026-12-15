@@ -3,6 +3,7 @@ import { promisify } from "node:util";
 import {
   realpathSync,
   lstatSync,
+  statSync,
   openSync,
   closeSync,
   constants,
@@ -90,12 +91,22 @@ export function privateText(path) {
   }
 }
 export const directory = join(homedir(), ".preview-local");
+export function worktreeScope(root) {
+  const path = realpathSync(root);
+  const st = statSync(path, { bigint: true });
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        path,
+        String(st.dev),
+        String(st.ino),
+        String(st.birthtimeNs),
+      ]),
+    )
+    .digest("hex");
+}
 export function socketPath(root) {
-  return join(
-    directory,
-    createHash("sha256").update(realpathSync(root)).digest("hex").slice(0, 24) +
-      ".sock",
-  );
+  return join(directory, worktreeScope(root).slice(0, 24) + ".sock");
 }
 async function run(file, args) {
   return (
@@ -161,9 +172,18 @@ export async function identity({ root, port, pid, pairedBranch }) {
     throw Error("WRONG_BRANCH");
   return run("ps", ["-p", String(pid), "-o", "lstart="]);
 }
-export async function register(service) {
+export async function register(service, journal) {
+  const scope = worktreeScope(service.root);
+  function matchesRoot() {
+    try {
+      return worktreeScope(service.root) === scope;
+    } catch {
+      return false;
+    }
+  }
   const render = service.revision ? await snapshot(service) : null;
   const generation = render ? null : await identity(service);
+  if (!matchesRoot()) throw Error("WRONG_WORKTREE");
   const connections = new Set();
   let expiry = 0,
     epoch = 0,
@@ -174,46 +194,119 @@ export async function register(service) {
     );
     stop();
   }
-  function stop() {
+  let record,
+    storageError,
+    checked = 0;
+  function stop(reason = "stopped") {
+    const pending = record && record.cleanup !== "verified";
+    if (pending) {
+      try {
+        record = journal.requestStop(record, reason);
+      } catch (error) {
+        storageError = journal.journalError(error);
+      }
+    }
     epoch++;
     issuedAfter = Math.floor(Date.now() / 1000) + 1;
     expiry = 0;
     for (const socket of connections) socket.destroy();
     connections.clear();
+    if (pending) {
+      try {
+        record = journal.released(record);
+        storageError = undefined;
+      } catch (error) {
+        storageError = journal.journalError(error);
+      }
+    }
   }
   async function owned() {
     try {
-      if (render || generation === (await identity(service))) return true;
+      if ((render || generation === (await identity(service))) && matchesRoot())
+        return true;
     } catch {}
-    stop();
+    stop("offline");
     return false;
+  }
+  function refresh() {
+    if (!record || record.cleanup === "verified") return;
+    try {
+      record = journal.observe(
+        record,
+        Date.now() - Date.parse(record.observedAt) >= 15000,
+      );
+      checked = Date.now();
+      if (record.desired === "stopped" || !expiry) stop();
+    } catch (error) {
+      stop("interrupted");
+      storageError = journal.journalError(error);
+    }
   }
   function active() {
     if (!expiry) return false;
+    if (record && Date.now() - checked >= 200) refresh();
+    if (!expiry) return false;
     if (Date.now() >= expiry) {
-      stop();
+      stop("expired");
       return false;
     }
     return true;
   }
   async function action(op) {
+    if (!matchesRoot()) return { error: "NOT_AUTHORIZED" };
+    refresh();
     if (op === "stop") stop();
     const start = epoch;
     const ready = await owned();
+    refresh();
+    if (storageError) return { error: storageError };
+    if (op === "check") {
+      if (
+        !ready ||
+        !journal ||
+        render ||
+        start !== epoch ||
+        !service.reviewers.length
+      )
+        return { error: "NOT_AUTHORIZED" };
+      try {
+        return {
+          name: service.name,
+          lifecycle: journal.allocate(
+            service,
+            "local",
+            Date.now() + service.seconds * 1000,
+          ),
+        };
+      } catch (error) {
+        return { error: journal.journalError(error) };
+      }
+    }
     if (op === "publish" || op === "update") {
       if (!ready) return { error: "SERVICE_OFFLINE" };
       if (start !== epoch) return { error: "CANCELLED" };
       if (!service.reviewers.length) return { error: "NOT_AUTHORIZED" };
-      if (!active()) expiry = Date.now() + service.seconds * 1000;
+      if (!active()) {
+        if (start !== epoch) return { error: "CANCELLED" };
+        const deadline = Date.now() + service.seconds * 1000;
+        try {
+          record = journal?.allocate(service, "self-hosted", deadline);
+        } catch (error) {
+          return { error: journal.journalError(error) };
+        }
+        expiry = deadline;
+      }
     }
     if (op === "share" && !active()) return { error: "INACTIVE" };
+    const published = active();
     return {
       name: service.name,
+      ...(record ? { lifecycle: record } : {}),
       ...(render
         ? { kind: "git-tree", revision: service.revision }
         : { kind: "live-worktree" }),
-      state: !ready ? "offline" : active() ? "published" : "stopped",
-      ...(active()
+      state: !ready ? "offline" : published ? "published" : "stopped",
+      ...(published
         ? {
             url: "https://" + service.host,
             expires: new Date(expiry).toISOString(),
@@ -223,7 +316,9 @@ export async function register(service) {
     };
   }
   return {
+    matchesRoot,
     restrict,
+    current: () => record,
     epoch: () => epoch,
     issuedAfter: () => issuedAfter,
     render,

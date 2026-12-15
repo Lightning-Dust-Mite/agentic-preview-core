@@ -7,6 +7,7 @@ import { id, socketPath } from "./registry.js";
 export const operations = [
   "setup",
   "doctor",
+  "check",
   "list",
   "publish",
   "get",
@@ -14,10 +15,18 @@ export const operations = [
   "share",
   "stop",
 ];
-export const input = z.strictObject({
-  op: z.enum([...operations, "suspend"]),
-  name: id.optional(),
-});
+export const input = z.union([
+  z.strictObject({
+    op: z.enum([...operations, "suspend"]),
+    name: id.optional(),
+  }),
+  z.strictObject({
+    op: z.literal("suspend"),
+    name: id,
+    id: z.uuid(),
+    generation: z.uuid(),
+  }),
+]);
 async function handle(query, routes) {
   const parsed = input.safeParse(query);
   if (!parsed.success) return { error: "INVALID_ARGUMENT" };
@@ -25,7 +34,7 @@ async function handle(query, routes) {
   if (["setup", "doctor", "list"].includes(op))
     return { services: await Promise.all(routes.map((r) => r.action("get"))) };
   const route = routes.find((r) => r.service.name === name);
-  return route ? route.action(op) : { error: "NOT_AUTHORIZED" };
+  return route ? route.action(op, parsed.data) : { error: "NOT_AUTHORIZED" };
 }
 // Call only after acquiring the exclusive loopback listener and checking
 // the owner directory. Expose only the routes in this physical worktree.
@@ -49,9 +58,15 @@ export async function listenLocal(local, accepting) {
           data += chunk;
           if (data.length > 512) throw Error();
         }
-        const result = accepting()
-          ? await handle(JSON.parse(data), local)
-          : { error: "UNAVAILABLE" };
+        const result =
+          accepting() &&
+          local.every(
+            (r) =>
+              socketPath(r.service.root) === socket &&
+              (!r.matchesRoot || r.matchesRoot()),
+          )
+            ? await handle(JSON.parse(data), local)
+            : { error: "UNAVAILABLE" };
         res.end(JSON.stringify(result));
       } catch {
         res.end('{"error":"INVALID_ARGUMENT"}');

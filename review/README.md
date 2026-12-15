@@ -4,7 +4,7 @@ One trusted installation can maintain a single preview note on a GitHub.com PR o
 
 ## Bind one preview
 
-Use a dedicated checkout per review. Its origin must be the canonical HTTPS or SSH repository, and the current branch must match the request's same-project source branch. Configure the connector with a unique service name and host for this review. Reserve that combination permanently for the review. Use the connector's pinned static tree mode to review a particular commit, or its process mode to inspect mutable work.
+Use a dedicated checkout per review. Keep a local-only check separate. For a review of a live app, publish a distinct authorized self-hosted service and keep the app process borrowed. Its origin must be the canonical HTTPS or SSH repository, and the current branch must match the request's same-project source branch. Configure the connector with a unique service name and host for this review. Reserve that combination permanently for the review. Use the connector's pinned static tree mode to review a particular commit, or its process mode to inspect mutable work.
 
 Create a private JSON file directly under `~/.preview-local` with mode 0600. Keep the directory at mode 0700. Use a trusted credential provisioner and the following fields.
 
@@ -18,19 +18,22 @@ Create a private JSON file directly under `~/.preview-local` with mode 0600. Kee
 | root | Absolute physical checkout root |
 | name | Authorized local service |
 | url | Exact private HTTPS origin without a trailing slash |
+| id, generation | Copy both UUIDs from the published service’s `lifecycle` object in `preview get NAME`. Never reuse a previous generation. |
+| head | Full 40-character lowercase SHA from the trusted provider. For a snapshot this must equal the published revision. |
 | botId | Numeric author ID for the dedicated bot |
 | token | Short-lived GitHub App installation token for this repository with pull request read/write, or restricted GitLab project token with API and note permissions |
 | secret | Required only for hooks. Use a high-entropy GitHub secret of at least 32 characters or a GitLab signing token beginning with whsec_ |
 
-Run from a trusted installation of core. The following command **can write a comment and suspend the bound route**.
+After publishing, run the following in the owner terminal. The first command binds this exact publication and can write a bot comment. The second synchronizes the bound generation and can suspend its route. A webhook cannot create a binding. An older configuration without the three publication fields fails closed with `PUBLICATION_REQUIRED`.
 
 ```sh
-node review/sync.js "$HOME/.preview-local/review.json"
+node "$HOME/.local/share/preview/review/sync.js" "$HOME/.preview-local/review.json" bind
+node "$HOME/.local/share/preview/review/sync.js" "$HOME/.preview-local/review.json"
 ```
 
-Use a single job on the device for each review. Invoke it on publish, updates, expiration and closure, and reconcile periodically from the same installation to recover missed events. Retry transient failures with backoff. Stop periodic reconciliation after closure. Renew short-lived credentials through the existing trusted provisioner. Local SQLite serializes writes and rejects conflicting bindings. Preserve the journal across restarts.
+Use a single job on the device for each review. Run a one-shot sync after updates, expiration and closure if the receiver is offline. While listening the helper also checks authoritative state every 30 seconds, doubling the interval on failure up to five minutes. It stops polling on confirmed cleanup or a superseded generation. Renew short-lived credentials through the existing trusted provisioner. Local SQLite serializes writes and rejects conflicting bindings. Preserve the journal across restarts.
 
-For signed events, append `hook` to that command. A trusted delivery job must stream a JSON object on stdin with lowercase, single-value `headers` and the exact raw body encoded as `base64`. Limit the envelope to 2 MiB. Never let the request specify the command, mode or config path. The helper checks [GitHub HMAC](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries) or [GitLab webhook signatures](https://docs.gitlab.com/user/project/integrations/webhooks/), deduplicates signed payloads and reloads current provider state. GitLab requires signatures within five minutes. Use a separate secret for each provider.
+For signed events, append `hook` to the one-shot command. A trusted delivery job must stream a JSON object on stdin with lowercase, single-value `headers` and the exact raw body encoded as `base64`. Limit the envelope to 2 MiB. Never let the request specify the command, mode or config path. The helper checks [GitHub HMAC](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries) or [GitLab webhook signatures](https://docs.gitlab.com/user/project/integrations/webhooks/), deduplicates signed payloads and reloads current provider state. GitLab requires signatures within five minutes. Use a separate secret for each provider.
 
 ## Receive signed events on the same device
 
@@ -44,12 +47,18 @@ The process prints a JSON object with a temporary `url` on `127.0.0.1`. Configur
 
 Forward the original signed body unchanged with `Content-Type: application/json`, its byte count in `Content-Length`, and the local URL's exact host and port in `Host`. Send only the necessary event and authentication headers once each. GitHub needs `X-GitHub-Event` and `X-Hub-Signature-256`. GitLab needs `webhook-id`, `webhook-timestamp` and `webhook-signature`. The limit is 1 MiB of body, 16 KiB of HTTP headers and ten seconds for upload. Browser origins, compression and chunked requests are rejected.
 
-A 204 acknowledges completed work or an already committed delivery. A 4xx indicates a rejected request. Retry 503 responses with backoff and run a trusted one-shot sync after missed or expired deliveries. Only one reconciliation runs at a time. Stop with Ctrl-C. Restart after credential rotation and update the local job with the new URL. Keep the SQLite journal intact for replay protection.
+A 204 acknowledges a reconciled event or an already committed delivery. Local cleanup may still be pending. A 4xx indicates a rejected request. Retry 503 responses with backoff and run a trusted one-shot sync after missed or expired deliveries. Only one reconciliation runs at a time. Stop with Ctrl-C. Restart after credential rotation and update the local job with the new URL. Keep the SQLite journal intact for replay protection.
+
+## Recovery
+
+A close, merge or head change persists stop intent before any note edit. Check `access` and `cleanup` separately. With the device offline, `unknown` and `pending` mean that access has not been verified as revoked. Restart the authorized connector or restore the device and run a one-shot sync. After local revocation, cleanup stays pending until the helper reads back the final withdrawal from the same bot on the same review. A denied edit or stale read can leave the old link visible. Restore the bot’s permission and run the one-shot sync with the original generation before publishing a replacement. Older receipts without proof of withdrawal also require a fresh sync. The helper changes only its marked section in the dedicated bot note. It never edits the review description, pasted links or human comments.
+
+Keep `reviews.sqlite` under the private owner directory. It stores provider, numeric project and review IDs, digests of the worktree/service pair and origin, and up to 2,048 recent signed payload digests. Older events can only request a fresh provider read. On first use this version hashes existing service and origin values in place. Up to 256 reviews can be reserved. The limit refuses a new binding without dropping unresolved work. A failed sync can still reserve the pair. Preserve both journals during repairs. Do not roll back to a helper capable of unscoped suspension. For rollback disable delivery, withdraw the affected routes, confirm denial and complete pending cleanup with the matching connector version before reverting both tools.
 
 ## Review boundaries
 
-A mutable preview cannot establish acceptance for a revision. Static review requires the connector's loaded commit to equal the current provider head. A mismatch suspends the bound route on reconciliation. On closure the helper suspends that route and removes the link from its note. Suspension persists across connector restarts. To resume a legitimate review, the owner must authorize a fresh Access application audience for this service, load and publish the newly authorized snapshot, then reconcile again. An ordinary agent publish cannot clear suspension. It never terminates a development process. Use the original PR or MR discussion for feedback.
+A mutable preview cannot establish acceptance for a revision. Static review requires the connector's loaded commit to equal the current provider head. A mismatch suspends the bound route on reconciliation. On closure the helper requests suspension of that generation and withdraws its link from the bot note. Suspension persists across connector restarts. To resume a legitimate review, the owner must authorize a fresh Access application audience for this service, load and publish the newly authorized snapshot, copy the new publication fields and run `bind` again. Restart the receiver with the new configuration. An ordinary agent publish cannot clear suspension. It never terminates a development process. Use the original PR or MR discussion for feedback.
 
 Link freshness depends on successful synchronization and the connector TTL. A provider outage, credential expiry or lost event can delay cleanup. A note can race a new push. Independently verify the exact current head before approval and enforce dismissal of stale approvals in the provider. This helper does not configure provider approval policy. One installation per review is required to prevent competing comment writers. Comment histories of 2,000 or more entries fail closed. Remote health remains unverified.
 
-Run `node --test review/*.test.js` for local coverage. Tests use loopback HTTP, real local Git worktrees, SQLite and provider fixtures. Live webhook delivery, scoped bot identities, PR and MR actions, remote browser behavior and merge policy remain unverified.
+Run `node --test review/*.test.js` for local coverage. Tests use loopback HTTP, real local Git worktrees, SQLite and provider fixtures. These tests do not establish live provider behavior, remote browser access or merge policy for this version.
