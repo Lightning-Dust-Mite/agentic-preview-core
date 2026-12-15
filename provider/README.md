@@ -1,6 +1,6 @@
 # Self-hosted Cloudflare setup · development build
 
-Use only an isolated, owner-approved Cloudflare test account and unused domain. This helper is independent of the managed product. No live account, browser, TLS or cleanup validation has been completed. Do not deploy to production.
+Use only an isolated, owner-approved Cloudflare test account and unused domain. This helper is independent of the managed product. Verify Access, TLS, browser behavior and cleanup on your own test resources. Do not deploy to production.
 
 ## One-time authorization
 
@@ -25,16 +25,16 @@ For a live service, supply `name`, `host`, `reviewers` (lowercase email array), 
 
 ## Preview
 
-From a trusted core installation, run a read-only preflight.
+From a trusted owner terminal, run a read-only preflight. Use the installed helper for every step, including rollback.
 
 ```sh
-node provider/setup.js plan "$HOME/.preview-local/cloudflare.json"
+node "$HOME/.local/share/preview/provider/setup.js" plan "$HOME/.preview-local/cloudflare.json"
 ```
 
 Check the proposed hosts. Only with authorization to create these resources, run the next command. It creates a single [remote tunnel](https://developers.cloudflare.com/tunnel/get-started/), per-host [allow policy](https://developers.cloudflare.com/api/zero-trust/access/policies/methods/create/) and [Access app](https://developers.cloudflare.com/api/zero-trust/access/applications/methods/create/), then writes [validated ingress](https://developers.cloudflare.com/tunnel/reference/origin-parameters/) before creating proxied DNS. It does not buy capacity or change existing records. Check your own account for any usage charges.
 
 ```sh
-node provider/setup.js apply "$HOME/.preview-local/cloudflare.json"
+node "$HOME/.local/share/preview/provider/setup.js" apply "$HOME/.preview-local/cloudflare.json"
 ```
 
 ## Start the device
@@ -56,7 +56,7 @@ From the authorized checkout, use `preview publish NAME` and verify the resultin
 Use `preview stop NAME` for a single route. For a complete device teardown stop every authorized route and use Ctrl-C in the owner terminal. The connector signals only its own tunnel child. If shutdown is interrupted or reports TUNNEL_EXIT_UNCONFIRMED, check for that child before restarting. Confirm cloudflared disconnected before running the command below. It disables ingress, removes journaled DNS, [revokes application sessions](https://developers.cloudflare.com/api/zero-trust/access/applications/methods/revoke-tokens/), removes apps, unused policies and tunnel, and removes generated credentials after success. The owner retains control of the separate API token and must retire it when done.
 
 ```sh
-node provider/setup.js rollback "$HOME/.preview-local/cloudflare.json"
+node "$HOME/.local/share/preview/provider/setup.js" rollback "$HOME/.preview-local/cloudflare.json"
 ```
 
 No automatic cleanup follows a failed apply. Use the same rollback command. Preserve `~/.preview-local/cloudflare/journal.json` throughout. A lost response, changed resource, active tunnel or ambiguous pending creation may require owner reconciliation against Cloudflare audit logs. Never delete resources by hostname alone. If interrupted, verify no setup or start process remains before removing an abandoned empty `setup.lock` directory. Never run concurrent setup jobs or modify provisioned objects externally.

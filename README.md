@@ -1,66 +1,93 @@
-# Agentic Preview · development build
+# PeekFinch · development build
 
-Give a reviewer a short-lived link to an approved app on your computer. Agents can publish, update and stop a named preview from its worktree. A live preview changes with your files. For a static review, pin a committed directory to a full Git object ID.
+Open your agent’s local frontend on your phone or another computer. You authorize an app and its reviewers. From the approved worktree, the agent can publish a short-lived link, update the preview and stop it. A live preview follows local edits. For a static review, pin a committed directory to a full Git object ID.
 
-**Local testing only.** No public release or verified hosted endpoint exists. Remote authentication, Cloudflare resource cleanup and release security review remain open. The self-hosted path needs no managed account. No usage telemetry is sent to the studio.
+**Start with [self-hosting](provider/README.md)** using your own Cloudflare test account and isolated domain. No PeekFinch account is required. This build is for evaluation. Managed enrollment is closed. No usage telemetry is sent to the studio.
 
-Licensed under [Apache 2.0](LICENSE). Maintained by [Lightning Dust Mite](https://github.com/Lightning-Dust-Mite/agentic-preview-core).
+PeekFinch keeps the Agentic Preview repository name, `preview` CLI and `private-preview` skill. Licensed under [Apache 2.0](LICENSE) and maintained by [Lightning Dust Mite](https://github.com/Lightning-Dust-Mite/agentic-preview-core).
 
-## Try a trusted checkout
+## Install for evaluation
 
-Use Node 24, npm, Git, ps and lsof on a disposable developer machine. An earlier signed evaluation build passed installation smoke tests on Ubuntu 24.04 and macOS 15 on both Intel and Apple silicon. Check the [candidate workflow](https://github.com/Lightning-Dust-Mite/agentic-preview-core/actions/workflows/candidate.yml) for evidence on your exact revision. Windows is unsupported. Keep agent access limited to the app worktree and the preview tools. Code running with the operator's full account permissions can modify configuration, binaries and credentials. Use an OS sandbox and a trusted connector installation.
+Use Node 24, npm, Git, `ps` and `lsof` on a disposable developer machine. An earlier signed candidate passed installation smoke tests on Ubuntu 24.04 and macOS 15 on both Intel and Apple silicon. Check the results for your exact revision. Windows is unsupported.
+
+Choose **one** installation path below. Both install locked runtime dependencies under `~/.local/share/preview` and refuse to overwrite an existing installation. Keep the operator’s configuration, binaries and credentials outside the agent sandbox. Code running with your full account permissions can modify them.
+
+### Verify an evaluation archive
+
+Use a trusted checkout, `shasum` and an authenticated GitHub CLI with attestation support. Choose a successful [candidate run](https://github.com/Lightning-Dust-Mite/agentic-preview-core/actions/workflows/candidate.yml) and independently check the review for its full commit on `main`. Artifacts expire after seven days. From the checkout root, replace `RUN_ID` and `COMMIT_SHA` with the numeric run ID and full 40-character commit ID.
+
+```sh
+bash scripts/install-verified.sh RUN_ID COMMIT_SHA
+```
+
+Before extraction the installer checks the archive digest and GitHub attestation against the repository, candidate workflow, branch, supplied commit and hosted runner requirement. These checks establish origin and integrity. Review, production readiness and remote access require separate evidence.
+
+### Try a trusted checkout
+
+This path runs local source without verifying an attestation. Start at the root of a clean checkout you trust. Tests require free loopback ports 48971 and 48972.
 
 ```sh
 npm ci --ignore-scripts
 npm test
 ./install.sh
-export PATH="$HOME/.local/bin:$PATH"
-preview list
 ```
-
-Run tests with loopback ports 48971 and 48972 free. The installer copies runtime files from the current directory. Use a clean trusted checkout or verified source archive. It installs locked runtime dependencies in a new private directory and refuses to overwrite files. A list outside an authorized worktree returns NO_CONNECTOR_FOR_WORKTREE.
 
 ## Connect a test app
 
-1. Follow the [Cloudflare setup guide](provider/README.md). Start with the dry run. The operator controls an isolated domain, Access identity policy, one tunnel for the device and per-service hostnames. Keep private configuration outside all worktrees.
-2. Run `preview start` in the owner terminal to start the connector and verified cloudflared together. Keep it running while you review. The connector accepts IPv4 loopback listeners bound only to 127.0.0.1. The named PID, user, working directory and process start must match. On restart the owner must recheck the application identity and refresh a changed PID. Nothing is published automatically.
-3. From the configured worktree root, run the commands below. Replace workshop with the approved name. Verify the returned URL from another network as the intended reviewer. A published local mapping alone gives no remote availability guarantee.
+After either installation, run this in each terminal that uses the CLI. Confirm it resolves to your installed `~/.local/bin/preview`.
 
 ```sh
+export PATH="$HOME/.local/bin:$PATH"
+command -v preview
+```
+
+1. Follow the [Cloudflare setup guide](provider/README.md) through the transport settings. Start with the dry run. The operator controls an isolated domain, Access identity policy, one tunnel for the device and per-service hostnames. Keep private configuration outside all worktrees.
+2. Run `preview start` in the owner terminal to start the connector and verified cloudflared together. Keep it running while you review. The connector accepts IPv4 loopback listeners bound only to 127.0.0.1. The named PID, user, working directory and process start must match. On restart the owner must recheck the application identity and refresh a changed PID. Nothing is published automatically.
+3. From the configured worktree root, run the commands below. Replace `workshop` with the approved name. If `preview list` returns `NO_CONNECTOR_FOR_WORKTREE`, check the connector and the worktree root.
+
+```sh
+preview list
 preview doctor
 preview publish workshop
+```
+
+Open the link on another network as the intended reviewer. Interact with the app and check that an unauthorized session cannot access it. A published mapping reports `remoteHealth: "unverified"`. After making an edit, update the preview and reload the page.
+
+```sh
 preview update workshop
 preview share workshop
 preview get workshop
+```
+
+When the review ends, stop the preview and check for `stopped`.
+
+```sh
 preview stop workshop
+preview get workshop
 ```
 
 Update keeps the same active URL and expiry. Share returns that URL with existing access only. Stop interrupts connected requests. To remove access immediately stop the preview, revoke at Access and update the owner configuration. A SIGHUP to the exact connector PID rereads reviewer lists and stops affected routes. It can only narrow access. Re-provision for additions. A previous token cannot reopen a stopped route until a fresh login. Restarting the connector loses in-memory revocation history, so revoke upstream too. Keep Access applications and audiences unique per service. Remove Cloudflare resources using the provider rollback procedure.
 
 ## Agent setup
 
-Use the installed skill under ~/.local/share/preview/skills/private-preview in your selected client. Register the same stdio server from the authorized root. Use one of these commands with the preview binary on PATH.
+Load the installed `~/.local/share/preview/skills/private-preview/SKILL.md` in your selected client. The installer does not configure your client. Register the stdio server from the authorized root. Use one of these commands with the preview binary on PATH.
 
 ```sh
 codex mcp add preview -- preview mcp
 claude mcp add --scope local preview -- preview mcp
 ```
 
-Ask either agent to “List approved previews in this worktree. Publish workshop, report remote health separately, then stop it when I finish.” Approve only the necessary local tool calls. A sandbox may block the connector socket. Do not weaken sandbox permissions or grant a general shell to work around that. The tools have no API to add a host, port, reviewer, worktree or credential.
+Ask Codex or Claude Code to “List approved previews in this worktree. If workshop is authorized, publish it and report its URL, expiry and remote health. Wait until I finish reviewing before stopping it.” Approve only the necessary local tool calls. A sandbox may block the connector socket. Do not weaken sandbox permissions or grant a general shell to work around that. The tools have no API to add a host, port, reviewer, worktree or credential.
 
 ## Boundaries
 
 - HTTP requests have a 1 MiB body limit. Cookies, authorization, redirects and most headers are deliberately not forwarded. Same-origin resources and external script files work best. Avoid applications needing authenticated upstream state, third-party embeds or service workers. Connections close within 60 seconds. Expect reconnects for SSE.
 - Self-hosted WebSockets require an exact optional websocketPath on a live service, same origin, a fresh Access assertion and at most 1 MiB per message. No arbitrary TCP, query-string HMR endpoints or managed WebSockets. Verify your framework before relying on hot reload.
 - [Git review](review/README.md) is experimental. Replace the live port and pid with revision and folder to serve a committed static folder. Only web assets are read, with a limit of 1,000 files, 8 MiB per blob and 64 MiB total. Symlinks fail closed. No build commands run. The review helper suspends stale or closed routes across connector restarts. Use a newly approved audience for any replacement.
-- Managed device support is for isolated integration testing. A control-plane allocation can remain unrouted. There is no public endpoint, billing or production service.
+- Managed device support is for isolated integration testing. A device can receive a lease before a route is ready.
 - Uninstall with the trusted checkout's uninstall.sh after stopping sessions and completing provider rollback. It preserves operator configuration and credentials. Remove client registrations with their own MCP tools.
 
-## Verify an evaluation archive
-
-Use a trusted copy of this checkout, Node 24, npm, Git, lsof, ps, shasum and an authenticated GitHub CLI with attestation support. Choose a successful [candidate run](https://github.com/Lightning-Dust-Mite/agentic-preview-core/actions/workflows/candidate.yml) and independently confirm its full commit on main. Run `bash scripts/install-verified.sh RUN_ID COMMIT_SHA` with those two values. The installer verifies the studio workflow identity, main branch, reviewed commit, hosted runner and archive digest before extraction. Artifacts expire after seven days. Signing verifies origin and integrity only. The development builds have no production service guarantee.
-
-### Managed connector integration tests
+## Managed connector integration tests
 
 An operator can prepare the file without choosing a port or editing device JSON. Use a trusted terminal at the Git worktree root, on a named branch. First install and pin cloudflared in the private [transport settings](provider/README.md). Use a clean owner shell without recording or clipboard history. From the dashboard, create a device token. Independently confirm the management hostname. Replace the sample hostname, name and PID below with your own. Use the actual application PID, excluding any package manager wrapper.
 

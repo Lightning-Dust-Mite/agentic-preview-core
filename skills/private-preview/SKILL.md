@@ -1,6 +1,6 @@
 ---
 name: private-preview
-description: Inspect, publish, refresh or stop an explicitly authorized frontend in the current worktree using preview MCP tools or the preview CLI.
+description: Inspect, publish, refresh or stop an explicitly authorized frontend in the current worktree using PeekFinch’s preview MCP tools or the preview CLI.
 ---
 
 Run preview_list or `preview list` at the worktree root. Use only a service authorized for the requested work. Ask for the name if ambiguous. If none is configured, direct the operator to the self-hosting guide. Never scan ports, change Access or DNS, read credentials, start a tunnel or add a service.
