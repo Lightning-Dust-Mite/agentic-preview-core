@@ -7,6 +7,7 @@ import { id, socketPath } from "./registry.js";
 export const operations = [
   "setup",
   "doctor",
+  "check",
   "list",
   "publish",
   "get",

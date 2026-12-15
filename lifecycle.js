@@ -151,12 +151,7 @@ const all = (db) =>
         .map(decode)
     : [];
 function exact(db, id, generation) {
-  const row = db?.prepare("SELECT data FROM receipts WHERE id=?").get(id);
-  if (!row) fail("NOT_AUTHORIZED");
-  const item = decode(row);
-  if (item.record.id !== id || item.record.generation !== generation)
-    fail("STALE_GENERATION");
-  return item;
+  return inspectTarget(db, null, id, generation);
 }
 function save(db, item, oldId = item.record.id) {
   const data = JSON.stringify(entry.parse(item));
@@ -308,8 +303,15 @@ export function allocate(s, exposure, expires, device = null) {
     return record;
   });
 }
-export function observe({ id, generation }) {
-  return transaction(false, (db) => exact(db, id, generation).record);
+export function observe({ id, generation }, heartbeat = false) {
+  return transaction(heartbeat, (db) => {
+    const item = exact(db, id, generation);
+    if (heartbeat && item.record.desired === "active") {
+      item.record.observedAt = iso();
+      return save(db, item);
+    }
+    return item.record;
+  });
 }
 export function requestStop({ id, generation }, reason) {
   return transaction(true, (db) => {
@@ -367,10 +369,23 @@ export function history(root) {
       .map(({ name, record }) => ({ name, ...snapshot(record, Date.now()) }));
   });
 }
+export function inspect(root, id) {
+  const record = history(root).find((r) => r.id === id);
+  if (!record) fail("NOT_AUTHORIZED");
+  return record;
+}
+function inspectTarget(db, root, id, generation) {
+  const row = db?.prepare("SELECT data FROM receipts WHERE id=?").get(id);
+  if (!row) fail("NOT_AUTHORIZED");
+  const item = decode(row);
+  if (root !== null && scope(root) !== item.scope) fail("NOT_AUTHORIZED");
+  if (item.record.id !== id || item.record.generation !== generation)
+    fail("STALE_GENERATION");
+  return item;
+}
 export function cleanup(root, id, generation, apply) {
   return transaction(apply, (db) => {
-    const item = exact(db, id, generation);
-    if (root !== null && scope(root) !== item.scope) fail("NOT_AUTHORIZED");
+    const item = inspectTarget(db, root, id, generation);
     if (!apply) return snapshot(item.record, Date.now());
     if (item.record.cleanup === "verified") return item.record;
     item.record = intent(item.record, "stopped");

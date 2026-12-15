@@ -279,6 +279,7 @@ export async function managed(path) {
   // publish/update paths after startup, even during a concurrent stop.
   async function action(op) {
     if (op === "stop") return stop();
+    if (op === "check") return { error: "NOT_AUTHORIZED" };
     if (op === "suspend") return { error: "MANAGED_REVIEW_UNSUPPORTED" };
     if (
       !route.active() ||

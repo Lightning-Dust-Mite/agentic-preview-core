@@ -58,7 +58,7 @@ async function prepare(services, requireOnline) {
           stop() {},
           restrict() {},
           action: async (op) =>
-            ["publish", "update", "share"].includes(op)
+            ["publish", "update", "share", "check"].includes(op)
               ? { error: "SERVICE_OFFLINE" }
               : { name: service.name, state: "offline" },
         };
@@ -73,6 +73,7 @@ async function prepare(services, requireOnline) {
     route.action = async (op, target) => {
       if (op === "suspend") {
         const current = route.current?.();
+        if (current && !target?.id) return { error: "STALE_GENERATION" };
         if (target?.id) {
           if (
             !current ||
@@ -94,7 +95,7 @@ async function prepare(services, requireOnline) {
           });
       }
       if (suspended)
-        return ["publish", "update", "share"].includes(op)
+        return ["publish", "update", "share", "check"].includes(op)
           ? { error: "REVIEW_SUSPENDED" }
           : {
               name,
@@ -220,25 +221,70 @@ async function serve(
     process.off("SIGHUP", refresh);
   }
 }
+const offline = {
+  history: {
+    description:
+      "Inspect this worktree’s redacted preview history, including offline and stopped generations.",
+    inputSchema: z.strictObject({}),
+  },
+  inspect: {
+    description:
+      "Inspect one generation in this worktree without contacting a connector.",
+    inputSchema: z.strictObject({ id: z.uuid() }),
+  },
+  cleanup: {
+    description:
+      "Request cleanup for one exact worktree generation. Dry run by default. Never terminates the application.",
+    inputSchema: z.strictObject({
+      id: z.uuid(),
+      generation: z.uuid(),
+      apply: z.boolean().optional(),
+    }),
+  },
+};
+function offlineResult(op, args, root = ".") {
+  try {
+    if (!offline[op].inputSchema.safeParse(args).success)
+      return { error: "INVALID_ARGUMENT" };
+    if (op === "history") return { previews: journal.history(root) };
+    if (op === "inspect") return journal.inspect(root, args.id);
+    return {
+      dryRun: !args.apply,
+      lifecycle: journal.cleanup(
+        root,
+        args.id,
+        args.generation,
+        args.apply === true,
+      ),
+    };
+  } catch (error) {
+    return { error: journal.journalError(error) };
+  }
+}
 async function mcp() {
   const { McpServer } = await import("@modelcontextprotocol/sdk/server/mcp.js");
   const { StdioServerTransport } =
     await import("@modelcontextprotocol/sdk/server/stdio.js");
   const server = new McpServer({ name: "local-preview", version: "0.1.0-dev" });
-  for (const op of operations) {
+  for (const op of [...operations, ...Object.keys(offline)]) {
     const discovery = ["setup", "doctor", "list"].includes(op);
     server.registerTool(
       "preview_" + op,
-      {
-        description: discovery
-          ? "Inspect owner-authorized services in this worktree. No network configuration."
-          : op === "share"
-            ? "Return private URL for existing approved reviewers only."
-            : op + " a private live worktree preview by authorized name.",
+      offline[op] ?? {
+        description:
+          op === "check"
+            ? "Record a local-only check of a named, owner-approved running app. Does not publish a URL."
+            : discovery
+              ? "Inspect owner-authorized services in this worktree. No network configuration."
+              : op === "share"
+                ? "Return private URL for existing approved reviewers only."
+                : op + " a private live worktree preview by authorized name.",
         inputSchema: z.strictObject(discovery ? {} : { name: id }),
       },
       async (args) => {
-        const result = await rpc({ ...args, op });
+        const result = offline[op]
+          ? offlineResult(op, args)
+          : await rpc({ ...args, op });
         return {
           isError: !!result.error,
           structuredContent: result,
@@ -251,7 +297,44 @@ async function mcp() {
 }
 const [op, name, ...rest] = process.argv.slice(2);
 try {
-  if (op === "pair") {
+  if (op === "local") {
+    if (!process.stdin.isTTY || !process.stderr.isTTY || rest.length !== 1)
+      throw Error("OWNER_REQUIRED");
+    const { service } = await (
+      await import("./provider/pair.js")
+    ).discover(name, rest[0]);
+    out({
+      name,
+      lifecycle: journal.allocate(
+        service,
+        "local",
+        Date.now() + service.seconds * 1000,
+      ),
+    });
+  } else if (
+    op === "owner-history" ||
+    op === "owner-cleanup" ||
+    Object.hasOwn(offline, op) ||
+    (op === "list" && name === "--all")
+  ) {
+    const owner = op.startsWith("owner-");
+    if (owner && (!process.stdin.isTTY || !process.stderr.isTTY))
+      throw Error("OWNER_REQUIRED");
+    const operation = op === "list" ? "history" : op.replace(/^owner-/, "");
+    const args =
+      operation === "history" && (!name || op === "list") && !rest.length
+        ? {}
+        : operation === "inspect" && !rest.length
+          ? { id: name }
+          : operation === "cleanup" &&
+              rest.length === 2 &&
+              ["--apply", "--dry-run"].includes(rest[1])
+            ? { id: name, generation: rest[0], apply: rest[1] === "--apply" }
+            : null;
+    const result = offlineResult(operation, args, owner ? null : ".");
+    out(result);
+    if (result.error) process.exitCode = 1;
+  } else if (op === "pair") {
     try {
       if (rest.length !== 2) throw Error();
       out(await (await import("./provider/pair.js")).pair(name, ...rest));
@@ -282,7 +365,16 @@ try {
     if (result.error) process.exitCode = 1;
   }
 } catch (error) {
-  if (op === "managed" && error.message === "MANAGED_429")
+  if (error.message === "OWNER_REQUIRED") out({ error: "OWNER_REQUIRED" });
+  else if (op === "local")
+    out({
+      error:
+        journal.journalError(error) === "JOURNAL_UNAVAILABLE" &&
+        error.message !== "JOURNAL_UNAVAILABLE"
+          ? "SERVICE_OFFLINE"
+          : journal.journalError(error),
+    });
+  else if (op === "managed" && error.message === "MANAGED_429")
     out({ error: "MANAGED_429", retryAt: error.retryAt });
   else
     out({

@@ -210,7 +210,10 @@ export async function register(service, journal) {
   function refresh() {
     if (!record || record.cleanup === "verified") return;
     try {
-      record = journal.observe(record);
+      record = journal.observe(
+        record,
+        Date.now() - Date.parse(record.observedAt) >= 15000,
+      );
       checked = Date.now();
       if (record.desired === "stopped" || !expiry) stop();
     } catch (error) {
@@ -235,6 +238,28 @@ export async function register(service, journal) {
     const ready = await owned();
     refresh();
     if (storageError) return { error: storageError };
+    if (op === "check") {
+      if (
+        !ready ||
+        !journal ||
+        render ||
+        start !== epoch ||
+        !service.reviewers.length
+      )
+        return { error: "NOT_AUTHORIZED" };
+      try {
+        return {
+          name: service.name,
+          lifecycle: journal.allocate(
+            service,
+            "local",
+            Date.now() + service.seconds * 1000,
+          ),
+        };
+      } catch (error) {
+        return { error: journal.journalError(error) };
+      }
+    }
     if (op === "publish" || op === "update") {
       if (!ready) return { error: "SERVICE_OFFLINE" };
       if (start !== epoch) return { error: "CANCELLED" };
@@ -251,14 +276,15 @@ export async function register(service, journal) {
       }
     }
     if (op === "share" && !active()) return { error: "INACTIVE" };
+    const published = active();
     return {
       name: service.name,
       ...(record ? { lifecycle: record } : {}),
       ...(render
         ? { kind: "git-tree", revision: service.revision }
         : { kind: "live-worktree" }),
-      state: !ready ? "offline" : active() ? "published" : "stopped",
-      ...(active()
+      state: !ready ? "offline" : published ? "published" : "stopped",
+      ...(published
         ? {
             url: "https://" + service.host,
             expires: new Date(expiry).toISOString(),

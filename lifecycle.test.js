@@ -351,6 +351,9 @@ test("journal publishes before admission, enforces stop after crash and fences r
   const first = (await run("publish", "demo")).lifecycle;
   assert.equal(first.cleanup, "active");
   assert.equal((await run("update", "demo")).lifecycle.id, first.id);
+  assert.deepEqual(await run("suspend", "demo"), { error: "STALE_GENERATION" });
+  const local = (await run("check", "demo")).lifecycle;
+  assert.equal(local.exposure, "local");
   child.kill("SIGKILL");
   await once(child, "exit");
   await start();
@@ -360,7 +363,15 @@ test("journal publishes before admission, enforces stop after crash and fences r
     error: "STALE_GENERATION",
   });
   assert.equal((await run("get", "demo")).state, "published");
-  const stopped = await run("stop", "demo");
+  assert.equal((await run("inspect", first.id)).cleanup, "verified");
+  assert.equal(
+    (await run("cleanup", second.id, second.generation, "--apply")).lifecycle
+      .cleanup,
+    "pending",
+  );
+  const stopped = await run("get", "demo");
+  assert.equal(stopped.state, "stopped");
+  assert.equal((await run("inspect", local.id)).cleanup, "active");
   assert.equal(stopped.lifecycle.cleanup, "verified");
   assert.deepEqual(
     stopped.lifecycle.resources.find((r) => r.kind === "application").outcome,

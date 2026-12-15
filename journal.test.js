@@ -130,3 +130,59 @@ test("corrupt or insecure journal prevents new publication without replacing evi
   assert.throws(() => allocate(), /JOURNAL_UNAVAILABLE/);
   assert.equal(readFileSync(file, "utf8"), "broken");
 });
+
+test("CLI and stdio MCP offline results agree and cannot escape the physical worktree", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+  const { StdioClientTransport } =
+    await import("@modelcontextprotocol/sdk/client/stdio.js");
+  const cli = fileURLToPath(new URL("./cli.js", import.meta.url));
+  const env = { HOME: home, PATH: "/bin:/usr/bin:/usr/sbin" };
+  const run = (cwd, ...args) => {
+    try {
+      return JSON.parse(
+        execFileSync(process.execPath, [cli, ...args], { cwd, env }),
+      );
+    } catch (e) {
+      return JSON.parse(e.stdout);
+    }
+  };
+  const { id, generation } = allocate();
+  const list = run(root, "list", "--all");
+  assert.equal(list.previews[0].id, id);
+  assert.deepEqual(run(home, "history"), { previews: [] });
+  assert.deepEqual(run(home, "inspect", id), { error: "NOT_AUTHORIZED" });
+  assert.deepEqual(run(home, "cleanup", id, randomUUID(), "--apply"), {
+    error: "NOT_AUTHORIZED",
+  });
+  assert.deepEqual(run(root, "owner-history"), { error: "OWNER_REQUIRED" });
+  const client = new Client({ name: "fixture", version: "1" });
+  await client.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [cli, "mcp"],
+      cwd: root,
+      env,
+    }),
+  );
+  try {
+    const call = async (op, args = {}) =>
+      (await client.callTool({ name: "preview_" + op, arguments: args }))
+        .structuredContent;
+    assert.deepEqual(await call("history"), list);
+    assert.deepEqual(await call("inspect", { id }), run(root, "inspect", id));
+    assert.deepEqual(
+      await call("cleanup", { id, generation }),
+      run(root, "cleanup", id, generation, "--dry-run"),
+    );
+    assert.equal(
+      (await call("cleanup", { id, generation, apply: true })).lifecycle
+        .cleanup,
+      "pending",
+    );
+    assert.deepEqual(await call("inspect", { id }), run(root, "inspect", id));
+  } finally {
+    await client.close();
+  }
+});
