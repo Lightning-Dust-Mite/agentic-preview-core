@@ -80,6 +80,8 @@ const entry = z.strictObject({
     .enum(["allocating", "attached", "detached", "unknown"])
     .nullable(),
   revision: revision.nullable(),
+  reviewBot: z.int().positive().optional(),
+  withdrawnNote: z.int().positive().optional(),
   record: lifecycle,
 });
 const fail = (code) => {
@@ -139,7 +141,21 @@ function transaction(write, fn) {
     db?.close();
   }
 }
-const decode = ({ data }) => entry.parse(JSON.parse(data));
+function decode({ data }) {
+  const item = entry.parse(JSON.parse(data));
+  // Older journals inferred withdrawal from route closure. Require readback
+  // before treating any such receipt as complete or eligible for compaction.
+  if (
+    item.record.binding &&
+    item.record.cleanup === "verified" &&
+    !item.withdrawnNote
+  ) {
+    item.record.cleanup = "pending";
+    item.record.nextAction = "retry";
+    item.record.resources.find((r) => r.kind === "review").outcome = "pending";
+  }
+  return item;
+}
 const all = (db) =>
   db
     ? db
@@ -166,19 +182,25 @@ const reference = (kind, ownership) => ({
   ownership,
   outcome: "active",
 });
-function revoked(record) {
+function revoked(record, withdrawn = false) {
+  const pending = record.binding !== null && !withdrawn;
   return {
     ...record,
     access: "revoked",
-    cleanup: "verified",
+    cleanup: pending ? "pending" : "verified",
     desired: "stopped",
     reason: record.reason ?? "stopped",
-    nextAction: "none",
+    nextAction: pending ? "retry" : "none",
     observedAt: iso(),
     retryAt: null,
     resources: record.resources.map((r) => ({
       ...r,
-      outcome: r.ownership === "exclusive" ? "released" : "retained",
+      outcome:
+        r.kind === "review" && pending
+          ? "pending"
+          : r.ownership === "exclusive"
+            ? "released"
+            : "retained",
     })),
   };
 }
@@ -244,7 +266,8 @@ export function allocate(s, exposure, expires, device = null) {
       } else if (
         exposure !== "managed" &&
         item.record.cleanup !== "verified" &&
-        item.scope === current &&
+        (item.scope === current ||
+          (item.record.binding && item.path === hash(root))) &&
         item.name === s.name &&
         r.exposure === exposure
       )
@@ -393,7 +416,7 @@ export function cleanup(root, id, generation, apply) {
   });
 }
 
-function review(c, operation) {
+function review(c, operation, comment) {
   return transaction(operation !== "inspect", (db) => {
     const item = exact(db, c.id, c.generation);
     const r = item.record;
@@ -421,12 +444,34 @@ function review(c, operation) {
         Date.parse(r.expires) <= Date.now()
       )
         fail("STALE_GENERATION");
+      item.reviewBot = z.int().positive().parse(c.botId);
       r.binding = b;
       r.resources.push(reference("review", "exclusive"));
       return save(db, item);
     }
-    if (!r.binding || JSON.stringify(r.binding) !== JSON.stringify(b))
+    if (
+      !r.binding ||
+      JSON.stringify(r.binding) !== JSON.stringify(b) ||
+      (item.reviewBot && item.reviewBot !== c.botId)
+    )
       fail("BINDING_CONFLICT");
+    if (operation === "withdraw") {
+      if (
+        r.desired !== "stopped" ||
+        r.access !== "revoked" ||
+        !r.resources.some(
+          (ref) => ref.kind === "route" && ref.outcome === "released",
+        )
+      )
+        fail("STALE_GENERATION");
+      if (item.withdrawnNote && item.withdrawnNote !== comment)
+        fail("BINDING_CONFLICT");
+      if (r.cleanup === "verified") return r;
+      item.reviewBot = z.int().positive().parse(c.botId);
+      item.withdrawnNote = z.int().positive().parse(comment);
+      item.record = revoked(r, true);
+      return save(db, item);
+    }
     if (operation !== "suspend" || r.cleanup === "verified")
       return snapshot(r, Date.now());
     item.record = intent(r, "review");
@@ -436,6 +481,8 @@ function review(c, operation) {
 export const bindReview = (c) => review(c, "bind");
 export const inspectReview = (c) => review(c, "inspect");
 export const requestSuspension = (c) => review(c, "suspend");
+// Owner helper only, after independently reading back the final bot note.
+export const confirmWithdrawal = (c, comment) => review(c, "withdraw", comment);
 
 // A local intent exists before contacting the control plane. Replace its temporary
 // identity only once and only with a complete authenticated lease response.

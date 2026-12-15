@@ -154,10 +154,7 @@ export function provider(c, send = fetch) {
     requireRule(/^[a-f0-9]{40}$/.test(head), "BAD_HEAD");
     return { closed, head };
   }
-  async function upsert(message, recheck = () => {}) {
-    const end = "<!-- /preview -->";
-    const start = marker + "\n";
-    let body = start + message + "\n" + end;
+  async function findNote() {
     let own;
     for (let page = 1; page <= 20; page++) {
       const list = await request(
@@ -182,6 +179,13 @@ export function provider(c, send = fetch) {
       if (list.length < 100) break;
       requireRule(page < 20, "COMMENT_PAGE_LIMIT");
     }
+    return own;
+  }
+  async function upsert(message, recheck = () => {}, withdraw = false) {
+    const end = "<!-- /preview -->";
+    const start = marker + "\n";
+    let body = start + message + "\n" + end;
+    const own = await findNote();
     if (own) {
       const before = own.body;
       const offset = before.indexOf(start);
@@ -224,6 +228,15 @@ export function provider(c, send = fetch) {
         (!own || updated.id === own.id),
       "UNCONFIRMED_COMMENT",
     );
+    if (withdraw) {
+      // A successful PATCH/PUT response can precede a failed or stale read.
+      // Re-read the unique bot-authored section on the same review.
+      const persisted = await findNote();
+      requireRule(
+        persisted?.id === updated.id && persisted.body === body,
+        "UNCONFIRMED_COMMENT",
+      );
+    }
     return updated.id;
   }
   return { read, upsert };

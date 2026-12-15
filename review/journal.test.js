@@ -79,6 +79,8 @@ for (const platform of ["github", "gitlab"])
       let head = commit("first"),
         closed = false,
         deny = false,
+        ignore = false,
+        loseReply = false,
         note;
       const send = async (url, options) => {
         if (url.endsWith("/7"))
@@ -102,12 +104,14 @@ for (const platform of ["github", "gitlab"])
         if (options.method === "GET") return Response.json(note ? [note] : []);
         if (deny) return new Response(null, { status: 403 });
         assert.equal(options.method, note ? (gh ? "PATCH" : "PUT") : "POST");
-        note = {
+        const reply = {
           id: 11,
           body: JSON.parse(options.body).body,
           [gh ? "user" : "author"]: { id: 19 },
         };
-        return Response.json(note);
+        if (!ignore) note = reply;
+        if (loseReply) throw Error("LOST_REPLY");
+        return Response.json(reply);
       };
       async function publish() {
         const route = await register(
@@ -151,7 +155,7 @@ for (const platform of ["github", "gitlab"])
         await assert.rejects(sync(), /BINDING_CONFLICT/);
         assert.equal((await sync(true)).state, "git-tree");
         assert.ok(note.body.includes(service.url));
-        return { sync, route };
+        return { sync, route, config };
       }
       const first = await publish();
       head = commit("second");
@@ -161,8 +165,32 @@ for (const platform of ["github", "gitlab"])
       assert.equal(journal.observe(first.route.current()).cleanup, "pending");
       await first.route.action("get");
       assert.equal(first.route.active(), false);
+      const status = () => journal.observe(first.config);
+      const outcome = (kind) =>
+        status().resources.find((r) => r.kind === kind).outcome;
+      assert.equal(status().access, "revoked");
+      assert.equal(status().cleanup, "pending");
+      assert.equal(outcome("route"), "released");
+      assert.equal(outcome("review"), "pending");
+      journal.recoverRoutes();
+      await assert.rejects(first.sync(), /PROVIDER_403/);
+      assert.equal(status().cleanup, "pending");
       deny = false;
+      // A successful provider response with unchanged stored content proves nothing.
+      ignore = true;
+      await assert.rejects(first.sync(), /UNCONFIRMED_COMMENT/);
+      assert.equal(status().cleanup, "pending");
+      assert.equal(outcome("review"), "pending");
+      assert.ok(note.body.includes(first.config.url));
+      ignore = false;
+      loseReply = true;
+      await assert.rejects(first.sync(), /LOST_REPLY/);
+      assert.equal(status().cleanup, "pending");
+      loseReply = false;
+      deny = true; // Readback alone must recover the committed edit.
       assert.equal((await first.sync()).cleanup, "verified");
+      deny = false;
+      assert.equal(outcome("review"), "released");
       assert.ok(!note.body.includes("https:"));
       const second = await publish();
       closed = true;
@@ -174,9 +202,11 @@ for (const platform of ["github", "gitlab"])
       assert.equal(pending.access, "unknown");
       assert.equal(pending.cleanup, "pending");
       assert.ok(!note.body.includes("https:"));
-      await second.route.action("get");
-      assert.equal((await second.sync()).access, "revoked");
+      await new Promise((resolve) => setTimeout(resolve, 250));
       assert.equal(second.route.active(), false);
+      const final = await second.sync();
+      assert.equal(final.access, "revoked");
+      assert.equal(final.cleanup, "verified");
       closed = false;
       assert.equal((await second.sync()).state, "suspended");
       assert.ok(!note.body.includes("https:"));

@@ -95,6 +95,7 @@ function scope(c) {
     generation,
     provider,
     projectId: String(projectId),
+    botId: c.botId,
     number,
     head,
   };
@@ -226,17 +227,26 @@ export async function reconcile(
       "\n\nReview head " +
       head +
       ". Recheck the head before accepting. Prior approvals do not transfer.";
-  const comment = await api.upsert(message, () => {
-    const current = inspectBound();
-    if (result.state === service?.kind && published)
-      requireRule(
-        current.cleanup === "active" &&
-          current.desired !== "stopped" &&
-          current.access !== "revoked" &&
-          expires > Date.now(),
-        "STALE_GENERATION",
-      );
-  });
+  const withdraw =
+    record.desired === "stopped" &&
+    record.access === "revoked" &&
+    record.cleanup === "pending";
+  const comment = await api.upsert(
+    message,
+    () => {
+      const current = inspectBound();
+      if (result.state === service?.kind && published)
+        requireRule(
+          current.cleanup === "active" &&
+            current.desired !== "stopped" &&
+            current.access !== "revoked" &&
+            expires > Date.now(),
+          "STALE_GENERATION",
+        );
+    },
+    withdraw,
+  );
+  if (withdraw) record = journal.confirmWithdrawal(key, comment);
   return { ...result, access: record.access, cleanup: record.cleanup, comment };
 }
 

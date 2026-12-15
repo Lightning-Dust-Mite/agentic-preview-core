@@ -85,6 +85,7 @@ test("bind only the trusted generation and persist review suspension across chec
     generation: record.generation,
     provider: "github",
     projectId: "123",
+    botId: 56,
     number: 7,
     head: service.revision,
   };
@@ -94,6 +95,7 @@ test("bind only the trusted generation and persist review suspension across chec
   );
   assert.equal(j.bindReview(cfg).binding.number, 7);
   assert.throws(() => j.bindReview({ ...cfg, number: 42 }), /BINDING_CONFLICT/);
+  assert.throws(() => j.confirmWithdrawal(cfg, 41), /STALE_GENERATION/);
   rmSync(root, { recursive: true });
   assert.equal(j.requestSuspension(cfg).cleanup, "pending");
   assert.equal(j.inspectReview(cfg).desired, "stopped");
@@ -101,9 +103,20 @@ test("bind only the trusted generation and persist review suspension across chec
   mkdirSync(root);
   assert.deepEqual(j.history(root), []);
   j.released(record);
+  assert.equal(j.requestSuspension(cfg).cleanup, "pending");
+  assert.throws(
+    () => j.confirmWithdrawal({ ...cfg, generation: randomUUID() }, 41),
+    /STALE_GENERATION/,
+  );
+  assert.throws(
+    () => j.confirmWithdrawal({ ...cfg, botId: 23 }, 41),
+    /BINDING_CONFLICT/,
+  );
+  assert.equal(j.confirmWithdrawal(cfg, 41).cleanup, "verified");
   assert.equal(j.requestSuspension(cfg).cleanup, "verified");
   allocate({ ...service, aud: "c".repeat(64) });
   assert.throws(() => j.requestSuspension(cfg), /STALE_GENERATION/);
+  assert.throws(() => j.confirmWithdrawal(cfg, 41), /STALE_GENERATION/);
 });
 test("local borrowed checks never own a process or affect simultaneous review", () => {
   const local = j.allocate(
@@ -356,4 +369,47 @@ test("unsupported journal versions and capacity refuse new allocations but retai
   } finally {
     db.close();
   }
+});
+
+test("legacy route-only proof remains pending through receipt compaction", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { id, generation } = allocate();
+  const c = {
+    id,
+    generation,
+    name: service.name,
+    root,
+    url: "https://" + service.host,
+    provider: "gitlab",
+    projectId: "14",
+    number: 5,
+    head: service.revision,
+    botId: 3,
+  };
+  j.bindReview(c);
+  j.released(c);
+  const db = new DatabaseSync(file);
+  try {
+    const row = JSON.parse(
+      db.prepare("SELECT data FROM receipts WHERE id=?").get(id).data,
+    );
+    delete row.reviewBot;
+    row.record.cleanup = "verified";
+    row.record.nextAction = "none";
+    row.record.observedAt = new Date(Date.now() - 86400001).toISOString();
+    row.record.resources.find((r) => r.kind === "review").outcome = "released";
+    db.prepare("UPDATE receipts SET data=? WHERE id=?").run(
+      JSON.stringify(row),
+      id,
+    );
+  } finally {
+    db.close();
+  }
+  allocate({ ...service, name: "other", aud: "c".repeat(64) });
+  assert.equal(j.inspectReview(c).cleanup, "pending");
+  assert.equal(
+    j.inspectReview(c).resources.find((r) => r.kind === "review").outcome,
+    "pending",
+  );
+  assert.equal(j.confirmWithdrawal(c, 123).cleanup, "verified");
 });
