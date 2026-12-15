@@ -1,0 +1,192 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { execFileSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import {
+  mkdtempSync,
+  existsSync,
+  mkdirSync,
+  rmSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const home = realpathSync(mkdtempSync(join(tmpdir(), "preview-review-")));
+process.env.HOME = home;
+test.after(() => rmSync(home, { recursive: true, force: true }));
+const journal = await import("../lifecycle.js");
+const { register } = await import("../registry.js");
+const { reconcile } = await import("./sync.js");
+const { provider } = await import("./provider.js");
+
+for (const platform of ["github", "gitlab"])
+  test(
+    platform +
+      " simulated review on a real pinned route with an independent local check",
+    async (t) => {
+      const root = join(home, platform);
+      mkdirSync(root);
+      const git = (...args) =>
+        execFileSync("/usr/bin/git", args, {
+          cwd: root,
+          env: {
+            PATH: "/usr/bin:/bin",
+            HOME: home,
+            GIT_CONFIG_NOSYSTEM: "1",
+            GIT_CONFIG_GLOBAL: "/dev/null",
+          },
+          encoding: "utf8",
+          timeout: 10000,
+        }).trim();
+      git("init", "-q", "-b", "topic");
+      git(
+        "remote",
+        "add",
+        "origin",
+        "https://" + platform + ".com/team/app.git",
+      );
+      mkdirSync(join(root, "public"));
+      const commit = (text) => {
+        writeFileSync(join(root, "public/index.html"), text);
+        git("add", "public");
+        git(
+          "-c",
+          "user.email=bot@example.test",
+          "-c",
+          "user.name=Fixture",
+          "commit",
+          "-qm",
+          "snapshot",
+        );
+        return git("rev-parse", "HEAD");
+      };
+      const sentinel = spawn(
+        process.execPath,
+        ["-e", "process.stdin.pipe(process.stdout)"],
+        { cwd: home, env: {}, stdio: ["pipe", "pipe", "ignore"] },
+      );
+      t.after(() => sentinel.stdin.end());
+      const live = journal.allocate(
+        { root, name: "web", seconds: 300 },
+        "local",
+        Date.now() + 300000,
+      );
+      const gh = platform === "github";
+      const project = { id: 31, full_name: "team/app" };
+      let head = commit("first"),
+        closed = false,
+        deny = false,
+        note;
+      const send = async (url, options) => {
+        if (url.endsWith("/7"))
+          return Response.json(
+            gh
+              ? {
+                  number: 7,
+                  base: { repo: project },
+                  state: closed ? "closed" : "open",
+                  head: { sha: head, repo: project, ref: "topic" },
+                }
+              : {
+                  iid: 7,
+                  target_project_id: 31,
+                  source_project_id: 31,
+                  source_branch: "topic",
+                  state: closed ? "merged" : "opened",
+                  sha: head,
+                },
+          );
+        if (options.method === "GET") return Response.json(note ? [note] : []);
+        if (deny) return new Response(null, { status: 403 });
+        assert.equal(options.method, note ? (gh ? "PATCH" : "PUT") : "POST");
+        note = {
+          id: 11,
+          body: JSON.parse(options.body).body,
+          [gh ? "user" : "author"]: { id: 19 },
+        };
+        return Response.json(note);
+      };
+      async function publish() {
+        const route = await register(
+          {
+            root,
+            name: "web",
+            host: platform + ".example.test",
+            aud: randomBytes(32).toString("hex"),
+            revision: head,
+            folder: "public",
+            seconds: 180,
+            reviewers: ["review@example.test"],
+          },
+          journal,
+        );
+        const service = await route.action("publish");
+        const { id, generation } = service.lifecycle;
+        const config = {
+          root,
+          id,
+          generation,
+          head,
+          provider: platform,
+          name: "web",
+          projectId: 31,
+          repo: "team/app",
+          number: 7,
+          branch: "topic",
+          url: service.url,
+          botId: 19,
+          token: randomBytes(32).toString("hex"),
+        };
+        const api = provider(config, send);
+        const local = (c, op) => {
+          if (op === "get" && existsSync(root)) return service;
+          // Disconnected. Only the real route's journal reader can drain it.
+          throw Error("OFFLINE");
+        };
+        const sync = (bind = false) =>
+          reconcile(config, api, local, undefined, journal, bind);
+        await assert.rejects(sync(), /BINDING_CONFLICT/);
+        assert.equal((await sync(true)).state, "git-tree");
+        assert.ok(note.body.includes(service.url));
+        return { sync, route };
+      }
+      const first = await publish();
+      head = commit("second");
+      deny = true;
+      await assert.rejects(first.sync(), /PROVIDER_403/);
+      assert.equal(first.route.current().cleanup, "active");
+      assert.equal(journal.observe(first.route.current()).cleanup, "pending");
+      await first.route.action("get");
+      assert.equal(first.route.active(), false);
+      deny = false;
+      assert.equal((await first.sync()).cleanup, "verified");
+      assert.ok(!note.body.includes("https:"));
+      const second = await publish();
+      closed = true;
+      await assert.rejects(first.sync(), /STALE_GENERATION/);
+      assert.ok(second.route.active());
+      assert.ok(note.body.includes(head));
+      rmSync(root, { recursive: true });
+      const pending = await second.sync();
+      assert.equal(pending.access, "unknown");
+      assert.equal(pending.cleanup, "pending");
+      assert.ok(!note.body.includes("https:"));
+      await second.route.action("get");
+      assert.equal((await second.sync()).access, "revoked");
+      assert.equal(second.route.active(), false);
+      closed = false;
+      assert.equal((await second.sync()).state, "suspended");
+      assert.ok(!note.body.includes("https:"));
+      assert.equal(journal.observe(live).desired, "active");
+      const response = once(sentinel.stdout, "data", {
+        signal: AbortSignal.timeout(3000),
+      });
+      sentinel.stdin.write("alive");
+      assert.equal(String((await response)[0]), "alive");
+      journal.requestStop(live, "stopped");
+      assert.equal(journal.observe(live).resources[0].outcome, "retained");
+    },
+  );

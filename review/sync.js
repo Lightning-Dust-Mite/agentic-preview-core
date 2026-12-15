@@ -118,6 +118,10 @@ export async function reconcile(
     try {
       service = local(c, "get");
     } catch {}
+    // A restarted connector may report an inactive service without a lease.
+    // Only the journal can establish the old generation's cleanup outcome.
+    if (service && !service.lifecycle && service.state !== "published")
+      service = undefined;
     if (service) {
       requireRule(
         service.lifecycle?.id === key.id &&
