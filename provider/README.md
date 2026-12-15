@@ -86,3 +86,18 @@ process inherits a copy of the gateway listener as a final safeguard
 against port reuse. Check the device’s named tunnel connections in
 Cloudflare and disconnect that device before recovery. Never signal a
 process by port number or reuse a stale PID.
+
+### Confirming provider rollback
+
+Rollback saves deletion intent before each delete. It removes the journal
+entry only after checking the provider again. DNS requires the exact missing
+record response and an empty hostname lookup. Access applications and
+policies require a complete inventory without the recorded identity. The
+tunnel needs a matching dated deletion record and no active result.
+
+If the process stops or the reply is lost, keep the private journal and
+rerun rollback with the same configuration. A retry first checks the last
+deletion. A remaining object must pass ownership checks before another
+delete. A partial list, ambiguous receipt, changed resource or rate limit
+leaves unfinished work in the journal. Wait for any cooldown and reconcile
+the recorded IDs with the provider. Do not mark cleanup complete manually.
