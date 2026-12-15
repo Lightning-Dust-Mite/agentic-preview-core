@@ -175,8 +175,9 @@ export function gateway(routes, verify, managed) {
   server.on("connect", (_, socket) => socket.destroy());
   server.on("upgrade", (req, socket, head) => {
     socket.on("error", () => socket.destroy());
-    if (managed) return socket.destroy();
-    upgrade(routes, verify, req, socket, head).catch(() => socket.destroy());
+    upgrade(routes, verify, req, socket, head, managed).catch(() =>
+      socket.destroy(),
+    );
   });
   return server;
 }

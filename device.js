@@ -27,6 +27,7 @@ const settings = z.strictObject({
   publicKey: z.string(),
   service: z.strictObject({
     name: id,
+    hmr: z.enum(["vite", "next"]).optional(),
     branch: z.string().regex(/^[A-Za-z0-9_./-]{1,128}$/),
     pid: z.int().positive(),
     root: z.string().startsWith("/"),
@@ -90,6 +91,13 @@ export async function authorizeDevice(
   const bytes = Number(req.headers["content-length"] || 0);
   if (
     p.exp - p.iat > 15 ||
+    (method === "WEBSOCKET" &&
+      (p.bytes !== 65536 ||
+        bytes !== 0 ||
+        !Number.isSafeInteger(p.exp) ||
+        !Number.isSafeInteger(p.iat) ||
+        p.exp <= p.iat ||
+        p.exp * 1000 > Date.now() + 15000)) ||
     p.host !== publication.host ||
     host !== p.host ||
     method !== p.method ||
@@ -207,6 +215,8 @@ export async function retryDevice(id, generation) {
 }
 export async function managed(path) {
   const cfg = privateJSON(path, settings);
+  if (cfg.service.hmr && (!cfg.generation || !cfg.tunnel))
+    throw Error("OWNER_REQUIRED");
   const s =
     cfg.generation === undefined
       ? cfg.service
@@ -244,7 +254,12 @@ export async function managed(path) {
       throw Error("UNROUTED");
     if (Date.now() < redeemAfter) throw Error("CONTROL_DENIED");
     try {
-      return await authorizeDevice(cfg, pub, key, call, token, req);
+      const grant = await authorizeDevice(cfg, pub, key, call, token, req);
+      if (req.method === "WEBSOCKET") {
+        if (!ready || !status.url) throw Error("UNROUTED");
+        grant.until = Math.min(grant.until, validUntil);
+      }
+      return grant;
     } catch (error) {
       if (error.message === "MANAGED_429") {
         redeemAfter = Math.max(redeemAfter, Date.parse(error.retryAt));
