@@ -69,14 +69,40 @@ export function client(token, send = fetch) {
       await response.body?.cancel().catch(() => {});
       throw throttled(retryAt);
     }
+    if (
+      response.status === 404 &&
+      method === "GET" &&
+      /^\/zones\/[0-9a-f]{32}\/dns_records\/[0-9a-f]{32}$/.test(path)
+    ) {
+      const data = await response.json();
+      if (
+        data?.success === false &&
+        data.result === null &&
+        Array.isArray(data.errors) &&
+        data.errors.length === 1 &&
+        data.errors[0]?.code === 81044
+      )
+        return null;
+    }
     check(response.ok, "CLOUDFLARE_" + response.status);
     const data = await response.json();
-    check(data.success === true && "result" in data, "CLOUDFLARE_REJECTED");
+    check(
+      data?.success === true &&
+        "result" in data &&
+        (method !== "GET" || data.result !== null) &&
+        (data.errors === undefined ||
+          (Array.isArray(data.errors) && !data.errors.length)),
+      "CLOUDFLARE_REJECTED",
+    );
     if (Array.isArray(data.result)) {
       const meta = data.result_info;
       check(
-        meta &&
-          (meta.total_pages <= 1 || meta.total_count === data.result.length),
+        meta?.page === 1 &&
+          meta.count === data.result.length &&
+          meta.total_count === data.result.length &&
+          (meta.total_pages === undefined ||
+            meta.total_pages === 1 ||
+            (meta.total_pages === 0 && !data.result.length)),
         "INCOMPLETE_LIST",
       );
     }
@@ -284,6 +310,75 @@ export async function provision(c, api, state, save, output) {
   return plan;
 }
 
+// A successful delete can precede removal. Check the exact provider ID.
+// An unavailable or incomplete inventory is never a cleanup receipt.
+async function removed(c, api, entry) {
+  const { type, id, name } = entry;
+  const base = paths(c)[type];
+  if (type === "dns") {
+    if ((await api(base + "/" + id)) !== null) return false;
+    const rows = await api(base + "?name.exact=" + encodeURIComponent(name));
+    return Array.isArray(rows) && rows.length === 0;
+  }
+  if (type === "tunnel") {
+    const filter = base + "?uuid=" + id + "&is_deleted=";
+    const history = await api(filter + "true");
+    const current = await api(filter + "false");
+    check(
+      Array.isArray(history) &&
+        Array.isArray(current) &&
+        history.length + current.length === 1,
+      "REMOVAL_UNVERIFIED",
+    );
+    const item = history[0] ?? current[0];
+    check(
+      item?.id === id &&
+        item.name === name &&
+        item.account_tag === c.accountId &&
+        item.tun_type === "cfd_tunnel",
+      "RESOURCE_CHANGED",
+    );
+    if (current.length) {
+      check(item.deleted_at == null, "REMOVAL_UNVERIFIED");
+      return false;
+    }
+    check(
+      z.iso.datetime({ offset: true }).safeParse(item.deleted_at).success,
+      "REMOVAL_UNVERIFIED",
+    );
+    return true;
+  }
+  const records = await api(base + "?per_page=100");
+  check(
+    Array.isArray(records) &&
+      records.every(
+        (row) =>
+          resourceId.safeParse(row?.id).success && typeof row.name === "string",
+      ),
+    "REMOVAL_UNVERIFIED",
+  );
+  return !records.some((row) => row.id === id || row.name === name);
+}
+
+function checkIdleTunnel(c, entry, info) {
+  check(
+    info?.id === entry.id &&
+      entry.name === "preview-" + c.device &&
+      info.name === entry.name &&
+      info.deleted_at == null &&
+      info.account_tag === c.accountId &&
+      info.tun_type === "cfd_tunnel" &&
+      info.config_src === "cloudflare",
+    "RESOURCE_CHANGED",
+  );
+  check(
+    Array.isArray(info.connections) &&
+      info.connections.length === 0 &&
+      ["inactive", "down"].includes(info.status),
+    "STOP_TUNNEL_FIRST",
+  );
+}
+
 // A lost POST response leaves a pending record. Never guess the remote ID.
 export async function rollback(c, api, state, save) {
   check(
@@ -293,19 +388,29 @@ export async function rollback(c, api, state, save) {
     "WRONG_DEVICE",
   );
   const p = paths(c);
+  const last = state.resources.at(-1);
+  if (last?.deleting === true) {
+    check(
+      !state.pending &&
+        ["dns", "app", "policy", "tunnel"].includes(last.type) &&
+        resourceId.safeParse(last.id).success &&
+        typeof last.name === "string" &&
+        (last.type !== "tunnel" ||
+          (state.resources.length === 1 &&
+            last.name === "preview-" + c.device)),
+      "INVALID_JOURNAL",
+    );
+    if (await removed(c, api, last)) {
+      state.resources.pop();
+      save(state);
+    }
+  }
   if (state.resources.length) {
     const tunnel = state.resources[0];
     check(tunnel.type === "tunnel" && resourceId.safeParse(tunnel.id).success);
     const path = p.tunnel + "/" + tunnel.id;
     const info = await api(path);
-    check(
-      info.id === tunnel.id && info.name === "preview-" + c.device,
-      "RESOURCE_CHANGED",
-    );
-    check(
-      !info.connections?.length && ["inactive", "down"].includes(info.status),
-      "STOP_TUNNEL_FIRST",
-    );
+    checkIdleTunnel(c, tunnel, info);
     const configPath = path + "/configurations";
     await api(configPath, "PUT", {
       config: { ingress: [{ service: "http_status:404" }] },
@@ -318,14 +423,15 @@ export async function rollback(c, api, state, save) {
   }
   check(!state.pending, "CHECK_PENDING_CREATE");
   while (state.resources.length) {
-    const { type, id, name } = state.resources.at(-1);
+    const entry = state.resources.at(-1);
+    const { type, id, name } = entry;
     check(
       ["dns", "app", "policy", "tunnel"].includes(type) &&
         resourceId.safeParse(id).success,
     );
     const path = p[type] + "/" + id;
     const remote = await api(path);
-    check(remote.id === id && remote.name === name, "RESOURCE_CHANGED");
+    check(remote?.id === id && remote.name === name, "RESOURCE_CHANGED");
     if (type === "dns")
       check(
         remote.comment === state.tag &&
@@ -337,12 +443,14 @@ export async function rollback(c, api, state, save) {
       check(name.startsWith(state.tag + "-"), "RESOURCE_CHANGED");
     if (type === "app") await api(path + "/revoke_tokens", "POST");
     if (type === "policy") check(remote.app_count === 0, "POLICY_IN_USE");
-    if (type === "tunnel")
-      check(
-        name === "preview-" + c.device && !remote.connections?.length,
-        "STOP_TUNNEL_FIRST",
-      );
+    if (type === "tunnel") {
+      check(state.resources.length === 1, "INVALID_JOURNAL");
+      checkIdleTunnel(c, entry, remote);
+    }
+    entry.deleting = true;
+    save(state);
     await api(path, "DELETE");
+    check(await removed(c, api, entry), "REMOVAL_UNVERIFIED");
     state.resources.pop();
     save(state);
   }
