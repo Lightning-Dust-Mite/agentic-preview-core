@@ -132,3 +132,62 @@ test("stop wins against a pending publication and removal prevents reopening", a
   route.restrict([]);
   assert.equal((await route.action("publish")).error, "NOT_AUTHORIZED");
 });
+
+test("managed requests negotiate identity for metered asset ranges", async (t) => {
+  const host = "app.example.org";
+  const app = await listen(
+    t,
+    http.createServer((req, res) => {
+      if (req.headers["accept-encoding"] !== "identity") {
+        res.writeHead(406);
+        return res.end();
+      }
+      assert.equal(req.headers.range, "bytes=0-3");
+      res.writeHead(206, {
+        "content-type": "image/png",
+        "content-length": "4",
+        "content-range": "bytes 0-3/8",
+        etag: '"pinned"',
+      });
+      res.end("data");
+    }),
+  );
+  const route = await register({
+    host,
+    name: "asset",
+    root: process.cwd(),
+    pid: process.pid,
+    port: app,
+    seconds: 60,
+    reviewers: ["device"],
+  });
+  await route.action("publish");
+  t.after(() => route.stop());
+  const port = await listen(
+    t,
+    gateway([route], null, async () => ({
+      until: Date.now() + 5000,
+      budget: 4,
+    })),
+  );
+  for (const encoding of ["identity", "gzip, br"]) {
+    const res = await new Promise((resolve, reject) =>
+      http
+        .get(
+          {
+            hostname: "127.0.0.1",
+            port,
+            headers: { host, range: "bytes=0-3", "accept-encoding": encoding },
+          },
+          resolve,
+        )
+        .on("error", reject),
+    );
+    assert.equal(res.statusCode, 206);
+    assert.equal(res.headers.etag, '"pinned"');
+    assert.equal(res.headers["content-range"], "bytes 0-3/8");
+    let payload = "";
+    for await (const chunk of res) payload += chunk;
+    assert.equal(payload, "data");
+  }
+});

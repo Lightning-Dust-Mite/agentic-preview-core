@@ -140,6 +140,9 @@ export function gateway(routes, verify, managed) {
         method: req.method,
         headers: {
           ...pick(h, allow),
+          // Managed grants meter identity bytes. An omitted field permits
+          // compression, and a client-selected encoding is untrusted.
+          ...(managed ? { "accept-encoding": "identity" } : {}),
           ...(app?.value ? { cookie: app.value } : {}),
           connection: "close",
         },
