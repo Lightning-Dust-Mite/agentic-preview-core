@@ -96,6 +96,54 @@ export function verifyDelivery(c, headers, body, now = Date.now()) {
   return createHash("sha256").update(body).digest("hex");
 }
 
+function commentCount(header, prior) {
+  if (header === null) return prior;
+  const n = Number(header);
+  requireRule(
+    Number.isSafeInteger(n) &&
+      n >= 0 &&
+      header === String(n) &&
+      (prior === undefined || n === prior),
+    "BAD_COMMENTS",
+  );
+  return n;
+}
+
+function commentLinks(header, page) {
+  const links = new Map();
+  if (header === null) return links;
+  // Both list endpoints use numbered pages. Accept only their pagination
+  // relations. Extract page numbers, never a destination for credentials.
+  for (const part of header.split(",")) {
+    const match = /^<([^<>\s]+)>\s*;\s*rel\s*=\s*(?:"(\w+)"|(\w+))$/i.exec(
+      part.trim(),
+    );
+    requireRule(match && URL.canParse(match[1]), "BAD_COMMENTS");
+    const rel = (match[2] ?? match[3]).toLowerCase();
+    const query = new URL(match[1]).searchParams;
+    const values = query.getAll("page");
+    const number = Number(values[0]);
+    requireRule(
+      !links.has(rel) &&
+        values.length === 1 &&
+        Number.isSafeInteger(number) &&
+        number > 0 &&
+        values[0] === String(number) &&
+        [...query.keys()].every((key) =>
+          ["page", "per_page", "order_by", "sort"].includes(key),
+        ) &&
+        (!query.has("per_page") || query.getAll("per_page").join() === "100") &&
+        ((rel === "next" && number === page + 1) ||
+          (rel === "prev" && number === page - 1) ||
+          (rel === "first" && number === 1) ||
+          (rel === "last" && number >= page)),
+      "BAD_COMMENTS",
+    );
+    links.set(rel, number);
+  }
+  return links;
+}
+
 export function provider(c, send = fetch) {
   validateBinding(c);
   const gh = c.provider === "github";
@@ -159,8 +207,11 @@ export function provider(c, send = fetch) {
     return { closed, head };
   }
   async function findNote() {
+    const seen = new Set();
     let own,
-      totalPages = 0;
+      totalPages,
+      total,
+      expected = false;
     for (let page = 1; page <= 20; page++) {
       const {
         value: list,
@@ -175,38 +226,57 @@ export function provider(c, send = fetch) {
       // A partial page cannot prove absence, uniqueness or withdrawal.
       // Always construct the next URL locally. Never forward bot credentials
       // to a URL taken from a pagination header.
+      const links = commentLinks(h.get("link"), page);
       const next = h.get("x-next-page");
-      const total = h.get("x-total-pages");
+      total = commentCount(h.get("x-total"), total);
+      totalPages = commentCount(h.get("x-total-pages"), totalPages);
+      totalPages ??= links.get("last");
+      const more = Boolean(next || links.has("next") || page < totalPages);
       requireRule(
         status === 200 &&
           Array.isArray(list) &&
           list.length <= 100 &&
-          (total === null || /^\d+$/.test(total)) &&
+          (!expected || more || list.length > 0) &&
           !h.has("content-range") &&
+          (!h.has("x-per-page") || h.get("x-per-page") === "100") &&
+          (!h.has("x-prev-page") ||
+            h.get("x-prev-page") === (page === 1 ? "" : String(page - 1))) &&
           (!next || next === String(page + 1)) &&
+          (!links.has("last") || links.get("last") === totalPages) &&
+          (next !== "" || !more) &&
+          (totalPages === undefined ||
+            (totalPages === 0 && page === 1 && !list.length && !more) ||
+            (more ? page < totalPages : page === totalPages)) &&
           (!h.has("x-page") || h.get("x-page") === String(page)),
         "BAD_COMMENTS",
       );
-      totalPages = Math.max(totalPages, Number(total));
-      const more =
-        page < totalPages ||
-        next ||
-        /;\s*rel\s*=\s*(?:"[^"]*\bnext\b[^"]*"|next\b)/i.test(
-          h.get("link") ?? "",
-        );
       for (const item of list) {
+        requireRule(
+          Number.isSafeInteger(item?.id) && item.id > 0 && !seen.has(item.id),
+          "BAD_COMMENTS",
+        );
+        seen.add(item.id);
         if (
           (gh ? item.user : item.author)?.id !== c.botId ||
           !item.body?.includes(marker)
         )
           continue;
-        requireRule(
-          !own && Number.isSafeInteger(item.id) && item.id > 0,
-          "COMMENT_CONFLICT",
-        );
+        requireRule(!own, "COMMENT_CONFLICT");
         own = item;
       }
-      if (list.length < 100 && !more) break;
+      const probe =
+        list.length === 100 &&
+        totalPages === undefined &&
+        next === null &&
+        seen.size !== total;
+      if (total !== undefined)
+        requireRule(
+          more || probe ? seen.size < total : seen.size === total,
+          "BAD_COMMENTS",
+        );
+      requireRule(seen.size < 2000, "COMMENT_PAGE_LIMIT");
+      if (!more && !probe) break;
+      expected = more;
       requireRule(page < 20, "COMMENT_PAGE_LIMIT");
     }
     return own;
