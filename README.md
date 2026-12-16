@@ -166,3 +166,31 @@ Without transport the device stays unrouted. With transport the connector verifi
 Use `preview stop NAME`, the corresponding MCP tool or Ctrl-C to close the local session and request cleanup of that lease. The application stays running. After stop or expiry the socket disappears, so another call returns `NO_CONNECTOR_FOR_WORKTREE` until the operator starts a fresh session. For `STOP_UNCONFIRMED`, verify cleanup in the management account. A throttled request is never retried automatically. For `MANAGED_429`, wait until the UTC `retryAt` deadline before any operator retry. A missing or invalid Retry-After uses a 60-second fallback.
 
 The connector launches a private copy of the verified executable. The temporary directory must allow execution. Shutdown allows the child five seconds for a graceful exit before forcing termination of that child. Treat TUNNEL_EXIT_UNCONFIRMED or abrupt parent termination as incomplete cleanup. Check the device in the control plane and revoke its credentials before reuse.
+
+### Try Next.js Fast Refresh in a managed test
+
+Use a disposable development worktree. In our Next.js 16.5.1 Pages Router test, default Turbopack opened the socket but reloaded the entire page after a code edit. The preview policy blocked dynamic code evaluation. A successful WebSocket connection alone does not establish that Fast Refresh works.
+
+For this version, use webpack and disable its browser eval source-map plugin in development. This reduces client debugging detail. Merge the example into your existing webpack hook if you have one. Never replace unrelated app settings or relax the preview's Content Security Policy.
+
+```js
+// next.config.js in the test app (CommonJS)
+module.exports = {
+  webpack(config, { dev, isServer }) {
+    if (dev && !isServer) {
+      config.plugins = config.plugins.filter(
+        (plugin) => plugin?.constructor?.name !== "EvalSourceMapDevToolPlugin",
+      );
+    }
+    return config;
+  },
+};
+```
+
+From the app root, use the project's installed Next.js binary. Bind only to loopback. Use the approved application port for `PORT`.
+
+```sh
+./node_modules/.bin/next dev --webpack --hostname 127.0.0.1 --port "$PORT"
+```
+
+Pair the actual listening process. When the connector and edge both allow Next.js hot reload, open the private preview and change a component's text. Confirm the text updates in place without losing state. Recheck after any framework upgrade. Large scripts still face the four MiB object limit. For a full reload or a policy warning, keep restrictions intact and use a manual refresh. To revert, stop the preview, disable hot reload on the connector and undo only the test app change.
