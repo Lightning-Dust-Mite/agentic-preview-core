@@ -108,7 +108,26 @@ export function worktreeScope(root) {
 export function socketPath(root) {
   return join(directory, worktreeScope(root).slice(0, 24) + ".sock");
 }
+// On Linux some lsof builds close every possible inherited descriptor
+// at startup. Bound only the helper, never the application or connector.
+// Retain the ordinary command on systems without util-linux or procfs.
+function limitHelper() {
+  if (process.platform !== "linux") return false;
+  try {
+    const limit = readFileSync("/proc/self/limits", "utf8").match(
+      /^Max open files\s+(\d+)\s+/m,
+    );
+    return Number(limit?.[1]) > 4096 && statSync("/usr/bin/prlimit").isFile();
+  } catch {
+    return false;
+  }
+}
+const bounded = limitHelper();
 async function run(file, args) {
+  if (bounded && file === "lsof") {
+    args = ["--nofile=4096:4096", "--", file, ...args];
+    file = "/usr/bin/prlimit";
+  }
   return (
     await exec(file, args, {
       timeout: 2000,
