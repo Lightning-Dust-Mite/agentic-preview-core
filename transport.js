@@ -8,7 +8,7 @@ import {
   unlinkSync,
 } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { identity } from "./registry.js";
 import { z } from "zod";
@@ -37,6 +37,7 @@ export async function startTunnel(
   call,
   server,
   cancelled = () => false,
+  witness,
 ) {
   const executable = verifiedBinary(cfg);
   const grant = await call("tunnel", { id: publication.id, lease });
@@ -48,7 +49,7 @@ export async function startTunnel(
   )
     throw Error("TUNNEL_DENIED");
   if (cancelled()) throw Error("CANCELLED");
-  return supervise(server, executable, grant.token, cancelled);
+  return supervise(server, executable, grant.token, cancelled, witness);
 }
 export async function monitor(
   executable,
@@ -146,7 +147,13 @@ export async function monitor(
 // reserves the port on connector loss without another accept loop. Node 24
 // on supported POSIX hosts exposes the descriptor on the server handle.
 // Missing support must fail before a tunnel or credential is sent.
-export async function supervise(server, executable, credential, cancelled) {
+export async function supervise(
+  server,
+  executable,
+  credential,
+  cancelled,
+  witness,
+) {
   const fd = server._handle?.fd;
   if (!server.listening || !Number.isInteger(fd) || fd < 3 || cancelled())
     throw Error("NO_GATEWAY");
@@ -154,7 +161,7 @@ export async function supervise(server, executable, credential, cancelled) {
   let owner;
   try {
     owner = fork(new URL("./tunnel-owner.js", import.meta.url), [], {
-      env: { PATH: "/usr/bin:/bin" },
+      env: { PATH: "/usr/bin:/bin", ...(witness ? { HOME: homedir() } : {}) },
       execArgv: [],
       serialization: "advanced",
       stdio: ["ignore", "ignore", "ignore", "ipc", fd],
@@ -221,7 +228,7 @@ export async function supervise(server, executable, credential, cancelled) {
     if (cancelled()) stop();
   }, 100);
   try {
-    send({ executable, credential, root });
+    send({ executable, credential, root, witness });
     if (!(await started) || cancelled()) throw Error("TUNNEL_OFFLINE");
     return { ready, stop, exited: ended.promise };
   } catch (error) {

@@ -454,6 +454,7 @@ export async function managed(path) {
         call,
         server,
         () => cancelled,
+        versioned ? journal.watchTransport(record) : undefined,
       );
       opening = false;
       connection.exited.then(() => {

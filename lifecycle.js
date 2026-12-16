@@ -649,12 +649,72 @@ export function attachManaged(reservation, publication) {
     return save(db, item, reservation.id);
   });
 }
+// The raw nonce goes only to the supervisor over its inherited IPC pipe.
+// The journal stores a digest for this one attached generation. A receipt
+// alone never permits signalling another process or changing remote state.
+export function watchTransport({ id, generation }) {
+  return transaction(true, (db) => {
+    const item = exact(db, id, generation);
+    if (
+      !item.device ||
+      item.managedState !== "attached" ||
+      item.record.desired !== "active"
+    )
+      fail("STALE_GENERATION");
+    db.exec(
+      "CREATE TABLE IF NOT EXISTS supervisors(id TEXT PRIMARY KEY, generation TEXT NOT NULL, proof TEXT NOT NULL, closed INTEGER NOT NULL CHECK(closed IN(0,1))) STRICT",
+    );
+    // Old versions may have compacted verified receipts without this table.
+    db.exec(
+      "DELETE FROM supervisors WHERE NOT EXISTS (SELECT 1 FROM receipts WHERE receipts.id=supervisors.id)",
+    );
+    const nonce = randomUUID();
+    db.prepare("INSERT INTO supervisors VALUES(?,?,?,0)").run(
+      id,
+      generation,
+      hash(nonce),
+    );
+    return { id, generation, nonce };
+  });
+}
+export function confirmTransport({ id, generation, nonce }) {
+  transaction(true, (db) => {
+    const item = exact(db, id, generation);
+    if (
+      item.managedState !== "attached" ||
+      !db
+        .prepare(
+          "UPDATE supervisors SET closed=1 WHERE id=? AND generation=? AND proof=? AND closed=0",
+        )
+        .run(id, generation, hash(nonce)).changes
+    )
+      fail("STALE_GENERATION");
+  });
+}
+function takeTransport(db, { id, generation }) {
+  if (
+    !db
+      .prepare(
+        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='supervisors'",
+      )
+      .get()
+  )
+    return false;
+  return (
+    db
+      .prepare(
+        "DELETE FROM supervisors WHERE id=? AND generation=? RETURNING closed",
+      )
+      .get(id, generation)?.closed === 1
+  );
+}
 // Only a confirmed supervisor exit and local close can set this durable proof.
 // A subsequent device process may retry the acknowledgement, never infer proof.
 export function detachManaged(target, confirmed) {
   return transaction(true, (db) => {
     const item = exact(db, target.id, target.generation);
     if (!item.device || !item.managedState) fail("NOT_AUTHORIZED");
+    takeTransport(db, target);
     item.record = intent(item.record, "stopped");
     if (confirmed && item.managedState === "allocating" && proof(db, target))
       db.prepare(
@@ -689,9 +749,13 @@ export function recoverManaged(service, device) {
       )
         continue;
       item.record = intent(r, "restart");
-      item.record.cleanup = "action-required";
-      item.record.nextAction = "inspect";
-      item.managedState = "unknown";
+      if (item.managedState === "attached" && takeTransport(db, r)) {
+        item.managedState = "detached";
+      } else {
+        item.record.cleanup = "action-required";
+        item.record.nextAction = "inspect";
+        item.managedState = "unknown";
+      }
       save(db, item);
     }
   });

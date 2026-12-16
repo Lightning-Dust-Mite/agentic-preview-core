@@ -1,6 +1,7 @@
 // This process owns the only cloudflared child. Its IPC pipe closes even
 // after an uncatchable connector exit. Keep the inherited listening file
 // descriptor open until transport shutdown, without accepting any requests.
+import { lstatSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { monitor } from "./transport.js";
 
@@ -20,7 +21,7 @@ function reply(ok) {
       if (error) finish();
     });
 }
-process.once("message", async ({ executable, credential, root }) => {
+process.once("message", async ({ executable, credential, root, witness }) => {
   try {
     // Keep the port reserved even if this supervisor itself is killed.
     // The child receives only a duplicate listener, never the IPC pipe.
@@ -44,5 +45,18 @@ process.once("message", async ({ executable, credential, root }) => {
   } finally {
     finish();
     await connection?.stop();
+    // The inherited listener remains held through the journal commit.
+    // Missing startup, uncertain child exit or a remaining private directory
+    // must leave this generation for operator inspection.
+    if (witness && connection && !process.exitCode) {
+      try {
+        if (lstatSync(root, { throwIfNoEntry: false }))
+          throw Error("TUNNEL_CLEANUP_FAILED");
+        const { confirmTransport } = await import("./lifecycle.js");
+        confirmTransport(witness);
+      } catch {
+        process.exitCode = 1;
+      }
+    }
   }
 });

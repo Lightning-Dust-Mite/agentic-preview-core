@@ -669,3 +669,49 @@ test("a delayed duplicate lookup cannot replace a recovered target", async () =>
   assert.deepEqual(calls, ["recover", "stop", "detached"]);
   assert.equal(j.observe(target).cleanup, "verified");
 });
+
+test("only a positive supervised exit and the exact restarted service allow a crash acknowledgement", () => {
+  const { device, pub, pending } = managedFixture();
+  const live = j.attachManaged(pending, pub);
+  const witness = j.watchTransport(live);
+  assert.throws(() => j.watchTransport(live));
+  assert.equal(JSON.stringify(j.history(root)).includes(witness.nonce), false);
+  assert.equal(readFileSync(file).includes(witness.nonce), false);
+  assert.throws(() => j.confirmTransport({ ...witness, nonce: randomUUID() }));
+  assert.throws(() =>
+    j.confirmTransport({ ...witness, generation: randomUUID() }),
+  );
+  assert.equal(j.pendingManaged(device).length, 0);
+  j.confirmTransport(witness);
+  assert.throws(() => j.confirmTransport(witness));
+  assert.equal(j.pendingManaged(device).length, 0);
+  j.recoverManaged({ name: "other", root }, device);
+  assert.equal(j.pendingManaged(device).length, 0);
+  j.recoverManaged({ name: "workshop", root }, "a".repeat(64));
+  assert.equal(j.observe(live).desired, "active");
+  j.recoverManaged({ name: "workshop", root }, device);
+  const [record] = j.pendingManaged(device);
+  assert.equal(record.id, live.id);
+  assert.equal(record.generation, live.generation);
+  assert.equal(record.cleanup, "pending");
+  assert.equal(record.access, "unknown");
+  assert.throws(() => j.confirmTransport(witness));
+});
+
+test("a missing witness or uncertain owner shutdown never proves detachment", () => {
+  const { device, pub, pending } = managedFixture();
+  const live = j.attachManaged(pending, pub);
+  const witness = j.watchTransport(live);
+  j.recoverManaged({ name: "workshop", root }, device);
+  assert.throws(() => j.confirmTransport(witness));
+  assert.equal(j.observe(live).cleanup, "action-required");
+  assert.deepEqual(j.pendingManaged(device), []);
+  const other = managedFixture();
+  const item = j.attachManaged(other.pending, other.pub);
+  const late = j.watchTransport(item);
+  j.confirmTransport(late);
+  j.detachManaged(item, false);
+  j.recoverManaged({ name: "workshop", root }, other.device);
+  assert.deepEqual(j.pendingManaged(other.device), []);
+  assert.equal(j.observe(item).cleanup, "action-required");
+});
