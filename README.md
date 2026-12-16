@@ -169,7 +169,7 @@ Without transport the device stays unrouted. With transport the connector verifi
 
 Use `preview stop NAME`, the corresponding MCP tool or Ctrl-C to close the local session and request cleanup of that lease. The application stays running. After stop or expiry the socket disappears, so another call returns `NO_CONNECTOR_FOR_WORKTREE` until the operator starts a fresh session. For `STOP_UNCONFIRMED`, verify cleanup in the management account. A throttled request is never retried automatically. For `MANAGED_429`, wait until the UTC `retryAt` deadline before any operator retry. A missing or invalid Retry-After uses a 60-second fallback.
 
-The connector launches a private copy of the verified executable. The temporary directory must allow execution. Shutdown allows the child five seconds for a graceful exit before forcing termination of that child. Treat TUNNEL_EXIT_UNCONFIRMED or abrupt parent termination as incomplete cleanup. Check the device in the control plane and revoke its credentials before reuse.
+The connector launches a private copy of the verified executable. The temporary directory must allow execution. Shutdown allows the child five seconds for a graceful exit before forcing termination of that child. After an abrupt connector exit, the transport supervisor can record a one-use receipt only after observing its child exit and checking that the private directory is gone. A restart can use it for the same paired device, service, checkout and generation after reacquiring both listeners. The receipt does not prove remote release. Treat `TUNNEL_EXIT_UNCONFIRMED`, a missing receipt or a disputed shutdown as incomplete cleanup. Inspect the device and revoke its credentials before reuse.
 
 ### Restore Vite hot updates in a managed test
 
