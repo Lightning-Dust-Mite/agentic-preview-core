@@ -770,3 +770,88 @@ test("Pages startup refuses old settings and unsafe entry overrides before acqui
   );
   await assert.rejects(managed(file), { code: "ENOENT" });
 });
+
+test("a suspended private assignment reports no authority and cannot extend the lease", async () => {
+  const { managedStatus, leaseResult } = await import("./device.js");
+  const id = crypto.randomUUID();
+  const cfg = {
+    management: "app.example.com",
+    previewDomain: "pages.dev",
+    entryDomain: "review.example.net",
+  };
+  const pub = {
+    id,
+    host: id + ".pages.dev",
+    expires: 200,
+    generation: crypto.randomUUID(),
+  };
+  const hold = {
+    suspended: true,
+    routed: false,
+    entryReady: false,
+    expires: 170,
+    resumeBefore: 150,
+  };
+  const status = (ack = hold, now = 100000, prev) =>
+    managedStatus("app", pub, true, ack, 190000, now, cfg, prev);
+  assert.throws(
+    () =>
+      managedStatus(
+        "app",
+        { ...pub, expires: 400 },
+        true,
+        { ...hold, expires: 300, resumeBefore: 221 },
+        390000,
+        100000,
+        cfg,
+      ),
+    /INVALID_LEASE/,
+  );
+  const first = status();
+  assert.equal(first.state, "suspended");
+  assert.equal(first.resumeBefore, new Date(150000).toISOString());
+  assert.equal(first.expires, new Date(170000).toISOString());
+  assert.equal(first.url, undefined);
+  assert.equal(leaseResult(first, "get", 0, 149999).state, "suspended");
+  for (const op of ["share", "publish", "update"])
+    assert.deepEqual(leaseResult(first, op, 0, 149999), { error: "UNROUTED" });
+  for (const input of [
+    { routed: true },
+    { entryReady: true },
+    { suspended: false },
+    { suspended: undefined },
+    { resumeBefore: undefined },
+    { resumeBefore: "150" },
+    { resumeBefore: 171 },
+    { resumeBefore: 100 },
+    { expires: 201 },
+    { url: "https://other.example.com" },
+    { entryExpires: 125 },
+  ])
+    assert.throws(() => status({ ...hold, ...input }), /INVALID_LEASE/);
+  assert.throws(
+    () => status({ ...hold, resumeBefore: 151 }, 110000, first),
+    /INVALID_LEASE/,
+  );
+  const live = {
+    expires: 170,
+    entryReady: true,
+    routed: false,
+    entryExpires: 160,
+  };
+  assert.throws(() => status(live, 150000, first), /INVALID_LEASE/);
+  assert.equal(status(live, 149999, first).state, "published");
+  assert.equal(status({ ...live, entryExpires: 171 }).url, undefined);
+  assert.equal(
+    status({ ...live, expires: 200, entryExpires: 199 }, 110000, first).expires,
+    first.expires,
+  );
+  assert.throws(
+    () => managedStatus("app", pub, false, hold, 190000, 100000, cfg),
+    /INVALID_LEASE/,
+  );
+  assert.throws(
+    () => managedStatus("app", pub, true, hold, 190000, 100000),
+    /INVALID_LEASE/,
+  );
+});
