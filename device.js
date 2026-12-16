@@ -21,6 +21,14 @@ import { once } from "node:events";
 import { transport, startTunnel } from "./transport.js";
 const settings = z.strictObject({
   management: domain,
+  serviceAuth: z
+    .strictObject({
+      management: domain,
+      device: z.uuidv4(),
+      clientId: z.string().regex(/^[a-f0-9]{32}\.access$/),
+      clientSecret: z.string().regex(/^[a-f0-9]{64}$/),
+    })
+    .optional(),
   tunnel: transport.optional(),
   generation: z.string().min(1).max(128).optional(),
   previewDomain: domain,
@@ -42,8 +50,32 @@ const settings = z.strictObject({
     seconds: z.int().min(30).max(86400),
   }),
 });
-function api({ management, token }, signal) {
+// An operator may pin an additional Access credential after human pairing.
+// Never source it from the dashboard response, agents, or ambient environment.
+export function deviceApi(config, signal) {
+  const { management, token, serviceAuth } = settings.parse(config);
+  if (
+    serviceAuth &&
+    (!config.generation ||
+      !config.tunnel ||
+      !validEntry(config) ||
+      config.previewDomain !== "pages.dev" ||
+      management !== serviceAuth.management ||
+      config.device !== serviceAuth.device)
+  )
+    throw Error("INVALID_BINDING");
   return async (action, data) => {
+    if (
+      ![
+        "publish",
+        "heartbeat",
+        "redeem",
+        "stop",
+        "detached",
+        "tunnel",
+      ].includes(action)
+    )
+      throw Error("CONTROL_DENIED");
     const request = await fetch(
       "https://" + management + "/api/device/" + action,
       {
@@ -54,6 +86,12 @@ function api({ management, token }, signal) {
             ? AbortSignal.any([signal, AbortSignal.timeout(60000)])
             : AbortSignal.timeout(3500),
         headers: {
+          ...(serviceAuth
+            ? {
+                "cf-access-client-id": serviceAuth.clientId,
+                "cf-access-client-secret": serviceAuth.clientSecret,
+              }
+            : {}),
           authorization: "Bearer " + token,
           "content-type": "application/json",
         },
@@ -269,7 +307,7 @@ export async function retryDevice(id, generation) {
   if (Date.parse(record.retryAt) > Date.now())
     throw Object.assign(Error("MANAGED_429"), { retryAt: record.retryAt });
   await retryDetached(
-    api(cfg, new AbortController().signal),
+    deviceApi(cfg, new AbortController().signal),
     journal.deviceScope(cfg),
     target,
   );
@@ -287,7 +325,7 @@ export async function managed(path) {
   if (realpathSync(s.root) !== s.root) throw Error("WORKTREE_MISMATCH");
   const key = await importSPKI(cfg.publicKey, "ES256");
   const startup = new AbortController();
-  const call = api(cfg, startup.signal);
+  const call = deviceApi(cfg, startup.signal);
   const generation = await identity(s);
   if (cfg.generation !== undefined && generation !== cfg.generation)
     throw Error("OWNER_CHANGED");
