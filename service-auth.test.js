@@ -103,3 +103,38 @@ test("Only the fixed device calls can send the bound Service Auth pair alongside
     });
   }
 });
+
+test("only the bound Service Auth device may send the publication hash", async (t) => {
+  const sent = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    sent.push([
+      url,
+      JSON.parse(init.body),
+      init.headers["cf-access-client-id"],
+    ]);
+    return Response.json({ stopped: true });
+  });
+  const signal = AbortSignal.timeout(1000);
+  const leaseHash = randomBytes(32).toString("hex");
+  const api = deviceApi({ ...cfg, serviceAuth }, signal);
+  await assert.rejects(
+    deviceApi(cfg, signal)("recover", { leaseHash }),
+    /CONTROL_DENIED/,
+  );
+  for (const body of [
+    {},
+    { leaseHash: "x".repeat(64) },
+    { leaseHash, device },
+    { leaseHash, lease: randomUUID() },
+  ])
+    await assert.rejects(api("recover", body), /CONTROL_DENIED/);
+  assert.deepEqual(sent, []);
+  await api("recover", { leaseHash });
+  assert.deepEqual(sent, [
+    [
+      `https://${management}/api/device/recover`,
+      { leaseHash },
+      serviceAuth.clientId,
+    ],
+  ]);
+});

@@ -486,3 +486,102 @@ test("recovery preserves uncertain supervisor exit and backs off after a lost st
   assert.equal(j.observe(live).access, "revoked");
   assert.equal(j.observe(live).cleanup, "action-required");
 });
+
+test("recover a committed publish with a lost response without storing or replaying the lease", async () => {
+  const { retryDetached } = await import("./device.js");
+  const { createHash } = await import("node:crypto");
+  const { device, receipt, target } = managedFixture();
+  const lease = randomUUID();
+  const leaseHash = createHash("sha256").update(lease).digest("hex");
+  const intent = j.allocate(
+    { name: "response", root },
+    "managed",
+    Date.now() + 90000,
+    device,
+    lease,
+  );
+  assert.equal(readFileSync(file).includes(lease), false);
+  assert.equal(JSON.stringify(j.history(root)).includes(leaseHash), false);
+  j.detachManaged(intent, true);
+  const sent = [];
+  const call = async (action, body) => {
+    sent.push([action, body]);
+    if (action === "recover")
+      return { stopped: true, lifecycle: receipt(false) };
+    return { detached: true, lifecycle: receipt(true) };
+  };
+  await retryDetached(call, "a".repeat(64));
+  assert.deepEqual(sent, []);
+  const updated = await retryDetached(call, device, intent);
+  assert.deepEqual(sent, [
+    ["recover", { leaseHash }],
+    ["detached", target],
+  ]);
+  assert.equal(updated.id, target.id);
+  assert.equal(j.observe(target).cleanup, "verified");
+  assert.throws(() => j.observe(intent), /NOT_AUTHORIZED/);
+  await retryDetached(call, device);
+  assert.equal(sent.length, 2);
+});
+
+test("unresolved publish after abrupt death can revoke but never confirm detachment", async () => {
+  const { retryDetached } = await import("./device.js");
+  const { device, receipt, target } = managedFixture();
+  const s = { name: "workshop", root };
+  const intent = j.allocate(
+    s,
+    "managed",
+    Date.now() + 90000,
+    device,
+    randomUUID(),
+  );
+  j.recoverManaged(s, device);
+  let calls = 0;
+  const call = async (action, body) => {
+    assert.equal(action, "recover");
+    assert.deepEqual(Object.keys(body), ["leaseHash"]);
+    if (++calls === 1) throw Error("CONTROL_DENIED");
+    return { stopped: true, lifecycle: receipt(false) };
+  };
+  await assert.rejects(retryDetached(call, device, intent), /CONTROL_DENIED/);
+  await retryDetached(call, device);
+  assert.equal(calls, 1);
+  assert.equal(j.observe(intent).access, "unknown");
+  j.managedFeedback(intent, null);
+  await retryDetached(call, device);
+  assert.equal(calls, 2);
+  assert.equal(j.observe(target).cleanup, "action-required");
+  assert.equal(j.observe(target).access, "revoked");
+  assert.deepEqual(j.managedRetries(device), []);
+});
+
+test("binding an unanswered publication is transactional and fenced to a single owner", async () => {
+  const { device, receipt, pub } = managedFixture();
+  const s = { name: "workshop", root };
+  const make = () =>
+    j.allocate(s, "managed", Date.now() + 90000, device, randomUUID());
+  const first = make(),
+    second = make();
+  const live = j.attachManaged(first, pub);
+  j.detachManaged(second, true);
+  const [{ leaseHash }] = j.managedRetries(device);
+  const recover = (value, hash = leaseHash, scope = device) =>
+    j.recoverPublication(second, scope, hash, value);
+  assert.throws(
+    () => recover(receipt(false), leaseHash, "a".repeat(64)),
+    /STALE_GENERATION/,
+  );
+  assert.throws(
+    () => recover(receipt(false), "0".repeat(64)),
+    /STALE_GENERATION/,
+  );
+  assert.throws(() => recover(receipt(true)), /STALE_GENERATION/);
+  assert.throws(
+    () => recover({ ...receipt(false), resources: [] }),
+    /JOURNAL_UNAVAILABLE/,
+  );
+  assert.throws(() => recover(receipt(false)), /JOURNAL_UNAVAILABLE/);
+  assert.equal(j.observe(live).desired, "active");
+  assert.equal(j.observe(second).access, "unknown");
+  assert.equal(j.managedRetries(device)[0].leaseHash, leaseHash);
+});
