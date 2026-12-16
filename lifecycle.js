@@ -243,6 +243,33 @@ function retire(item) {
       flush: true,
     });
 }
+// A restarted connector has no live route generation. A retired audience
+// remains suspended even after its receipt is pruned. Only recover an
+// observation handle when every persisted service binding still matches.
+export function retiredReview(service) {
+  const audience = hash(service.aud);
+  if (!lstatSync(retired(audience), { throwIfNoEntry: false })) return;
+  const root = realpathSync(service.root);
+  const current = scope(root);
+  const url = hash("https://" + service.host);
+  return transaction(false, (db) => {
+    const matches = all(db).filter(
+      (item) =>
+        item.audience === audience &&
+        item.scope === current &&
+        item.name === service.name &&
+        item.url === url &&
+        item.revision === (service.revision ?? null) &&
+        item.record.exposure === "self-hosted" &&
+        item.record.binding &&
+        item.record.desired === "stopped",
+    );
+    if (matches.length !== 1) return {};
+    const { id, generation } = matches[0].record;
+    return { id, generation };
+  });
+}
+
 export function allocate(s, exposure, expires, device = null) {
   const root = realpathSync(s.root);
   return transaction(true, (db) => {

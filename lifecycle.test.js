@@ -331,19 +331,23 @@ test("suspended review follows durable withdrawal across named CLI and MCP calls
     }),
     { mode: 0o600 },
   );
-  const child = spawn(process.execPath, [cli, "serve", file], { env });
-  t.after(async () => {
-    if (child.exitCode === null && !child.signalCode) {
-      const done = once(child, "exit");
-      child.kill();
-      await done;
-    }
-  });
-  const ready = await Promise.race([
-    once(child.stdout, "data"),
-    once(child, "exit"),
-  ]);
-  assert.match(String(ready[0]), /ready/);
+  async function startFixture() {
+    const child = spawn(process.execPath, [cli, "serve", file], { env });
+    t.after(async () => {
+      if (child.exitCode === null && !child.signalCode) {
+        const done = once(child, "exit");
+        child.kill();
+        await done;
+      }
+    });
+    const ready = await Promise.race([
+      once(child.stdout, "data"),
+      once(child, "exit"),
+    ]);
+    assert.match(String(ready[0]), /ready/);
+    return child;
+  }
+  const firstChild = await startFixture();
   const run = async (...args) =>
     JSON.parse(
       (await promisify(execFile)(process.execPath, [cli, ...args], { env }))
@@ -401,8 +405,26 @@ test("suspended review follows durable withdrawal across named CLI and MCP calls
     assert.deepEqual(await tool("list"), { services: [expected] });
   }
   await check("pending", "pending");
+  const exited = once(firstChild, "exit");
+  assert.equal(firstChild.kill("SIGKILL"), true);
+  await exited;
+  await startFixture();
+  await check("pending", "pending");
   journal.confirmWithdrawal(key, 45);
   await check("verified", "released");
+  const bound = { root, name, host, aud: "e".repeat(64) };
+  assert.deepEqual(journal.retiredReview(bound), { id, generation });
+  for (const change of [
+    { root: sandbox },
+    { name: "other" },
+    { host: "other.example.test" },
+    { revision: "d".repeat(40) },
+  ])
+    assert.deepEqual(journal.retiredReview({ ...bound, ...change }), {});
+  assert.equal(
+    journal.retiredReview({ ...bound, aud: "7".repeat(64) }),
+    undefined,
+  );
   for (const op of ["publish", "update", "share", "check"])
     assert.deepEqual(await tool(op, { name }), {
       error: "REVIEW_SUSPENDED",

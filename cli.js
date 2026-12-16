@@ -70,6 +70,13 @@ async function prepare(services, requireOnline) {
     const marker = directory + "/suspended-" + aud;
     const action = route.action;
     let suspended = !!lstatSync(marker, { throwIfNoEntry: false });
+    let recovered;
+    route.restoreReview = () => {
+      const receipt = journal.retiredReview(route.service);
+      if (!receipt) return;
+      suspended = true;
+      if (receipt.id) recovered = receipt;
+    };
     route.action = async (op, target) => {
       if (op === "suspend") {
         const current = route.current?.();
@@ -98,7 +105,7 @@ async function prepare(services, requireOnline) {
         if (["publish", "update", "share", "check"].includes(op))
           return { error: "REVIEW_SUSPENDED" };
         const status = { name, state: "suspended" };
-        const current = route.current?.();
+        const current = route.current?.() ?? recovered;
         if (!current) return status;
         // The review helper can confirm withdrawal after this route stops
         // polling. Read only the suspended generation, without a heartbeat.
@@ -121,6 +128,7 @@ async function listen(team, services, routes, listeners, accepting) {
   await once(server, "listening");
   listeners.push(server);
   journal.recoverRoutes();
+  for (const route of routes) route.restoreReview();
   for (const socket of new Set(services.map((s) => socketPath(s.root)))) {
     const local = routes.filter((r) => socketPath(r.service.root) === socket);
     listeners.push(await listenLocal(local, accepting));
