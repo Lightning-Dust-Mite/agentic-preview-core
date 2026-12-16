@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
   realpathSync,
+  readlinkSync,
   lstatSync,
   statSync,
   openSync,
@@ -160,13 +161,16 @@ export async function currentBranch(root, timeout = 2000) {
   if (!/^[A-Za-z0-9_./-]{1,128}$/.test(branch)) throw Error("WRONG_BRANCH");
   return branch;
 }
-export async function identity({ root, port, pid, pairedBranch }) {
-  const listener = await run("lsof", [
-    "-nP",
-    "-iTCP:" + port,
-    "-sTCP:LISTEN",
-    "-Fpun",
-  ]);
+async function matchesDirectory(pid, root) {
+  if (process.platform === "linux") {
+    // Compare both the full kernel path and the live directory. A deleted
+    // working directory cannot match a replacement at the same path.
+    const cwd = "/proc/" + pid + "/cwd";
+    if (readlinkSync(cwd) !== root) return false;
+    const current = statSync(cwd, { bigint: true });
+    const expected = statSync(root, { bigint: true });
+    return current.dev === expected.dev && current.ino === expected.ino;
+  }
   const owner = await run("lsof", [
     "-a",
     "-p",
@@ -175,13 +179,22 @@ export async function identity({ root, port, pid, pairedBranch }) {
     "cwd",
     "-Fn",
   ]);
+  return owner.split("\n").includes("n" + root);
+}
+export async function identity({ root, port, pid, pairedBranch }) {
+  const listener = await run("lsof", [
+    "-nP",
+    "-iTCP:" + port,
+    "-sTCP:LISTEN",
+    "-Fpun",
+  ]);
   const fields = listener.split("\n").filter((x) => /^[pun]/.test(x));
   if (
     fields.join("\n") !==
       ["p" + pid, "u" + process.getuid(), "n" + loopback + ":" + port].join(
         "\n",
       ) ||
-    !owner.split("\n").includes("n" + realpathSync(root))
+    !(await matchesDirectory(pid, realpathSync(root)))
   )
     throw Error("OWNER_MISMATCH");
   if (
