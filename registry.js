@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
   realpathSync,
+  readlinkSync,
   lstatSync,
   statSync,
   openSync,
@@ -108,7 +109,26 @@ export function worktreeScope(root) {
 export function socketPath(root) {
   return join(directory, worktreeScope(root).slice(0, 24) + ".sock");
 }
+// On Linux some lsof builds close every possible inherited descriptor
+// at startup. Bound only the helper, never the application or connector.
+// Retain the ordinary command on systems without util-linux or procfs.
+function limitHelper() {
+  if (process.platform !== "linux") return false;
+  try {
+    const limit = readFileSync("/proc/self/limits", "utf8").match(
+      /^Max open files\s+(\d+)\s+/m,
+    );
+    return Number(limit?.[1]) > 4096 && statSync("/usr/bin/prlimit").isFile();
+  } catch {
+    return false;
+  }
+}
+const bounded = limitHelper();
 async function run(file, args) {
+  if (bounded && file === "lsof") {
+    args = ["--nofile=4096:4096", "--", file, ...args];
+    file = "/usr/bin/prlimit";
+  }
   return (
     await exec(file, args, {
       timeout: 2000,
@@ -141,13 +161,16 @@ export async function currentBranch(root, timeout = 2000) {
   if (!/^[A-Za-z0-9_./-]{1,128}$/.test(branch)) throw Error("WRONG_BRANCH");
   return branch;
 }
-export async function identity({ root, port, pid, pairedBranch }) {
-  const listener = await run("lsof", [
-    "-nP",
-    "-iTCP:" + port,
-    "-sTCP:LISTEN",
-    "-Fpun",
-  ]);
+async function matchesDirectory(pid, root) {
+  if (process.platform === "linux") {
+    // Compare both the full kernel path and the live directory. A deleted
+    // working directory cannot match a replacement at the same path.
+    const cwd = "/proc/" + pid + "/cwd";
+    if (readlinkSync(cwd) !== root) return false;
+    const current = statSync(cwd, { bigint: true });
+    const expected = statSync(root, { bigint: true });
+    return current.dev === expected.dev && current.ino === expected.ino;
+  }
   const owner = await run("lsof", [
     "-a",
     "-p",
@@ -156,13 +179,22 @@ export async function identity({ root, port, pid, pairedBranch }) {
     "cwd",
     "-Fn",
   ]);
+  return owner.split("\n").includes("n" + root);
+}
+export async function identity({ root, port, pid, pairedBranch }) {
+  const listener = await run("lsof", [
+    "-nP",
+    "-iTCP:" + port,
+    "-sTCP:LISTEN",
+    "-Fpun",
+  ]);
   const fields = listener.split("\n").filter((x) => /^[pun]/.test(x));
   if (
     fields.join("\n") !==
       ["p" + pid, "u" + process.getuid(), "n" + loopback + ":" + port].join(
         "\n",
       ) ||
-    !owner.split("\n").includes("n" + realpathSync(root))
+    !(await matchesDirectory(pid, realpathSync(root)))
   )
     throw Error("OWNER_MISMATCH");
   if (
