@@ -583,3 +583,40 @@ for (const name of ["github", "gitlab"]) {
     },
   );
 }
+
+test("GitLab accepts its notes route parameters only for the bound MR and complete activity", async () => {
+  const first =
+    "activity_filter=all_notes&id=37&noteable_id=2&order_by=created_at&page=1&per_page=100&sort=asc";
+  const link = (query) =>
+    "<http://gitlab.test/api/v4/projects/37/merge_requests/2/notes?" +
+    query +
+    '>; rel="first"';
+  const configured = (providerName, query) =>
+    provider({ ...c, provider: providerName }, async (url, options) => {
+      assert.equal(options.method, "GET");
+      return Response.json([], { headers: { link: link(query) } });
+    });
+  assert.equal(
+    await configured("gitlab", first).upsert("closed", () => {}, true, {}),
+    null,
+  );
+  for (const wrong of [
+    first.replace("id=37", "id=38"),
+    first.replace("noteable_id=2", "noteable_id=3"),
+    first.replace("all_notes", "only_comments"),
+    first.replace("created_at", "updated_at"),
+    first.replace("asc", "desc"),
+    first + "&id=37",
+    first + "&noteable_id=2",
+    first + "&activity_filter=all_notes",
+    first + "&scope=hidden",
+  ])
+    await assert.rejects(
+      configured("gitlab", wrong).upsert("closed", () => {}, true, {}),
+      /BAD_COMMENTS/,
+    );
+  await assert.rejects(
+    configured("github", first).upsert("closed", () => {}, true, {}),
+    /BAD_COMMENTS/,
+  );
+});
