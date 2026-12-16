@@ -1,3 +1,4 @@
+import { appResponse } from "./app-cookies.js";
 import { upgrade } from "./websocket.js";
 import http from "node:http";
 import net from "node:net";
@@ -75,10 +76,11 @@ export function gateway(routes, verify, managed) {
     if (route.connections.size >= 32) return reject(429);
     const epoch = route.epoch();
     let until,
+      app,
       budget = Infinity;
     try {
       if (managed)
-        ({ until, budget } = await managed(h["x-preview-grant"], req));
+        ({ until, budget, app } = await managed(h["x-preview-grant"], req));
       else
         until = await verify(
           h["cf-access-jwt-assertion"],
@@ -136,14 +138,31 @@ export function gateway(routes, verify, managed) {
         port: s.port,
         path: req.url,
         method: req.method,
-        headers: { ...pick(h, allow), connection: "close" },
+        headers: {
+          ...pick(h, allow),
+          ...(app?.value ? { cookie: app.value } : {}),
+          connection: "close",
+        },
         createConnection: () => upstream,
       },
       (r) => {
-        res.writeHead(r.statusCode, {
-          ...pick(r.headers, responses),
-        });
         r.on("error", () => peer.destroy());
+        const headers = pick(r.headers, responses);
+        if (app) {
+          try {
+            const value = appResponse(r, app.names, req.url);
+            if (value) {
+              budget -= value.length;
+              if (budget < 0 || Number(headers["content-length"] ?? 0) > budget)
+                throw Error();
+              headers["x-preview-app-set-cookie"] = value;
+            }
+          } catch {
+            r.destroy();
+            return reject(502);
+          }
+        }
+        res.writeHead(r.statusCode, headers);
         r.on("data", (chunk) => {
           if (chunk.length > budget) {
             peer.destroy();
