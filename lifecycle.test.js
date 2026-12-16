@@ -474,3 +474,117 @@ test("v1 device stop reports local detach only after real gateway close", async 
   assert.deepEqual(events, ["publish", "heartbeat", "stop", "detached"]);
   assert.equal(app.listening, true);
 });
+
+test("Pages publication only exposes a pinned branded entry on a current authorized heartbeat", async () => {
+  const { managedStatus, leaseResult } = await import("./device.js");
+  const id = crypto.randomUUID();
+  const cfg = {
+    management: "app.example.com",
+    previewDomain: "pages.dev",
+    entryDomain: "review.example.net",
+  };
+  const pub = {
+    id,
+    host: id + ".pages.dev",
+    expires: 200,
+    routed: false,
+    url: "https://other.example.com",
+  };
+  const ack = {
+    expires: 200,
+    routed: false,
+    entryReady: true,
+    entryDomain: "other.example.com",
+    url: pub.url,
+  };
+  const state = (
+    changes = {},
+    pairing = cfg,
+    publication = pub,
+    healthy = true,
+    now = 100000,
+  ) =>
+    managedStatus(
+      "app",
+      publication,
+      healthy,
+      { ...ack, ...changes },
+      190000,
+      now,
+      pairing,
+    );
+  const active = state();
+  assert.equal(active.state, "published");
+  assert.equal(active.url, "https://review.example.net/p/" + id);
+  assert.equal(active.remoteHealth, "unverified");
+  for (const op of ["get", "publish", "share", "update"]) {
+    assert.equal(leaseResult(active, op, 0).url, active.url);
+    assert.equal(leaseResult(active, op, 110000, 100000).url, undefined);
+  }
+  for (const result of [
+    state({ entryReady: false }),
+    state({ entryReady: undefined }),
+    state({ entryReady: "true" }),
+    state({ routed: true }),
+    state({ routed: undefined }),
+    state({}, cfg, pub, false),
+    state({}, { ...cfg, entryDomain: undefined }),
+    state({}, { ...cfg, entryDomain: "review.example.com" }),
+    state({}, { ...cfg, entryDomain: "other.pages.dev" }),
+    state({}, cfg, { ...pub, id: crypto.randomUUID() }),
+    state({}, cfg, { ...pub, id: "bad", host: "bad.pages.dev" }),
+    state({}, cfg, { ...pub, host: id + ".example.net" }),
+    managedStatus(
+      "app",
+      pub,
+      true,
+      { expires: 200, routed: true },
+      190000,
+      100000,
+    ),
+  ]) {
+    assert.equal(result.state, "unrouted");
+    assert.equal("url" in result, false);
+    assert.deepEqual(leaseResult(result, "share", 0), { error: "UNROUTED" });
+  }
+  assert.throws(() => state({ expires: 201 }), /INVALID_LEASE/);
+  assert.throws(() => state({}, cfg, pub, true, 190000), /INVALID_LEASE/);
+});
+
+test("Pages startup refuses old settings and unsafe entry overrides before acquiring a lease", async (t) => {
+  const { managed } = await import("./device.js");
+  const dir = mkdtempSync(join(tmpdir(), "pair-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "device.json");
+  const settings = {
+    management: "app.example.com",
+    previewDomain: "pages.dev",
+    device: crypto.randomUUID(),
+    token: "x".repeat(43),
+    publicKey: "unused",
+    service: {
+      name: "sample",
+      root: join(dir, "absent"),
+      branch: "main",
+      pid: 123,
+      port: 8080,
+      seconds: 60,
+    },
+  };
+  for (const entryDomain of [
+    undefined,
+    "other.example.com",
+    "nested.pages.dev",
+  ]) {
+    writeFileSync(file, JSON.stringify({ ...settings, entryDomain }), {
+      mode: 0o600,
+    });
+    await assert.rejects(managed(file), /INVALID_BINDING/);
+  }
+  writeFileSync(
+    file,
+    JSON.stringify({ ...settings, entryDomain: "review.example.net" }),
+    { mode: 0o600 },
+  );
+  await assert.rejects(managed(file), { code: "ENOENT" });
+});
