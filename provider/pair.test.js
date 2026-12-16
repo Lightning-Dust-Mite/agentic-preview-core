@@ -69,3 +69,46 @@ test("owner discovery only selects one loopback listener of the given process", 
   await open();
   await assert.rejects(discover("app", pid));
 });
+
+test("Pages pairing requires a pinned entry host on a separate public site", () => {
+  const binding = {
+    publicKey: generateKeyPairSync("ec", {
+      namedCurve: "P-256",
+    }).publicKey.export({ format: "pem", type: "spki" }),
+    management: "app.example.co.uk",
+    previewDomain: "pages.dev",
+    entryDomain: "review.example.net",
+    device: randomUUID(),
+    token: randomBytes(32).toString("base64url"),
+  };
+  const read = (changes) =>
+    validate(JSON.stringify({ ...binding, ...changes }), binding.management);
+  assert.deepEqual(read({}), binding);
+  for (const entryDomain of [
+    undefined,
+    null,
+    "app.example.co.uk",
+    "example.co.uk",
+    "a.example.co.uk",
+    "pages.dev",
+    "project.pages.dev",
+    "child.project.pages.dev",
+    "owner.github.io",
+    "review.localhost",
+    "co.uk",
+    "https://review.example.net",
+    "review.example.net:443",
+    "review.example.net/path",
+    "review.example.net@other.net",
+    "review.example.net.",
+    "REVIEW.example.net",
+    "127.0.0.1",
+    "review.example.net\n",
+  ])
+    assert.throws(() => read({ entryDomain }));
+  assert.throws(() => read({ previewDomain: "example.org" }));
+  assert.throws(() =>
+    read({ previewDomain: "project.pages.dev", entryDomain: undefined }),
+  );
+  assert.throws(() => read({ entryOrigin: "https://other.net" }));
+});

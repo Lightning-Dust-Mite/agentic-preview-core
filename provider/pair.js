@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createPublicKey } from "node:crypto";
 import { realpathSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
+import { parse } from "tldts";
 import { z } from "zod";
 import {
   currentBranch,
@@ -17,16 +18,34 @@ import { transport, verifiedBinary } from "../transport.js";
 const pairing = z.strictObject({
   management: domain,
   previewDomain: domain,
+  entryDomain: domain.optional(),
   device: z.uuid(),
   publicKey: z.string().startsWith("-----BEGIN PUBLIC KEY-----").max(512),
   token: z.string().regex(/^[a-zA-Z0-9_-]{43}$/),
 });
+
+// Compare registrable sites, not labels. Sibling hosts under the same
+// registrable domain can share parent cookies even when their origins differ.
+function publicSite(host) {
+  if (!domain.safeParse(host).success || !URL.canParse("https://" + host))
+    return null;
+  const site = parse(host, { allowPrivateDomains: true });
+  return site.isIcann && !site.isPrivate ? site.domain : null;
+}
+export function validEntry({ management, previewDomain, entryDomain }) {
+  if (previewDomain !== "pages.dev")
+    return entryDomain === undefined && !previewDomain.endsWith(".pages.dev");
+  const control = publicSite(management);
+  const entry = publicSite(entryDomain);
+  return !!control && !!entry && control !== entry;
+}
 
 export function validate(text, host) {
   const binding = pairing.parse(JSON.parse(text));
   const key = createPublicKey(binding.publicKey);
   if (
     binding.management !== host ||
+    !validEntry(binding) ||
     host === binding.previewDomain ||
     host.endsWith("." + binding.previewDomain) ||
     binding.previewDomain.endsWith("." + host) ||

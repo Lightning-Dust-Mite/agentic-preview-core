@@ -5,6 +5,7 @@ import { mkdirSync, realpathSync } from "node:fs";
 import { listenLocal } from "./ipc.js";
 import * as journal from "./lifecycle.js";
 import { retryDeadline } from "./provider/cloudflare.js";
+import { validEntry } from "./provider/pair.js";
 import {
   checkDir,
   directory,
@@ -22,6 +23,7 @@ const settings = z.strictObject({
   tunnel: transport.optional(),
   generation: z.string().min(1).max(128).optional(),
   previewDomain: domain,
+  entryDomain: domain.optional(),
   device: z.uuid(),
   token: z.string().regex(/^[\w-]{43}$/),
   publicKey: z.string(),
@@ -125,6 +127,7 @@ export function managedStatus(
   ack,
   expires,
   now = Date.now(),
+  binding,
 ) {
   if (
     ack.expires !== pub.expires ||
@@ -132,13 +135,32 @@ export function managedStatus(
     expires > pub.expires * 1000
   )
     throw Error("INVALID_LEASE");
-  const routed = healthy === true && ack.routed === true;
+  // A Pages project is a transport identity, never a shareable origin.
+  // Derive the link only from the local pairing and the checked publication.
+  let url;
+  if (
+    binding?.previewDomain === "pages.dev" ||
+    pub.host.endsWith(".pages.dev")
+  ) {
+    if (
+      healthy === true &&
+      ack.routed === false &&
+      ack.entryReady === true &&
+      binding?.previewDomain === "pages.dev" &&
+      validEntry(binding) &&
+      z.uuidv4().safeParse(pub.id).success &&
+      pub.host === pub.id + ".pages.dev" &&
+      domain.safeParse(pub.host).success
+    )
+      url = "https://" + binding.entryDomain + "/p/" + pub.id;
+  } else if (healthy === true && ack.routed === true)
+    url = "https://" + pub.host;
   return {
     name,
     kind: "live-worktree",
     managed: true,
-    state: routed ? "published" : "unrouted",
-    ...(routed ? { url: "https://" + pub.host } : {}),
+    state: url ? "published" : "unrouted",
+    ...(url ? { url } : {}),
     expires: new Date(expires).toISOString(),
     remoteHealth: "unverified",
   };
@@ -215,6 +237,7 @@ export async function retryDevice(id, generation) {
 }
 export async function managed(path) {
   const cfg = privateJSON(path, settings);
+  if (!validEntry(cfg)) throw Error("INVALID_BINDING");
   if (cfg.service.hmr && (!cfg.generation || !cfg.tunnel))
     throw Error("OWNER_REQUIRED");
   const s =
@@ -484,7 +507,7 @@ export async function managed(path) {
     if (validUntil <= Date.now()) throw Error("EXPIRED");
     record = journal.observe(record, true);
     if (record.desired !== "active") throw Error("CANCELLED");
-    status = managedStatus(s.name, pub, healthy, ack, expires);
+    status = managedStatus(s.name, pub, healthy, ack, expires, Date.now(), cfg);
     if (versioned) status.lifecycle = record;
     timer = setTimeout(
       () =>
