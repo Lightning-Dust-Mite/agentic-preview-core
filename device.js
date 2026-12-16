@@ -262,23 +262,23 @@ export function leaseResult(status, op, redeemAfter, now = Date.now()) {
 // A retry can acknowledge only a previously observed local detachment.
 export async function retryDetached(call, device, selected) {
   const pending = journal
-    .pendingManaged(device)
+    .managedRetries(device)
     .filter(
-      (r) =>
+      ({ record: r }) =>
         !selected ||
         (r.id === selected.id && r.generation === selected.generation),
     )
-    .filter((r) => !(Date.parse(r.retryAt) > Date.now()))
-    .sort((a, b) => a.observedAt.localeCompare(b.observedAt));
+    .filter(({ record: r }) => !(Date.parse(r.retryAt) > Date.now()))
+    .sort((a, b) => a.record.observedAt.localeCompare(b.record.observedAt));
   if (selected && !pending.length) throw Error("NO_RETRY_AUTHORITY");
-  for (const record of pending.slice(0, 4)) {
+  for (const { record, detached } of pending.slice(0, 4)) {
     const target = { id: record.id, generation: record.generation };
     try {
       const stop = await call("stop", target);
       if (stop.stopped !== true || !stop.lifecycle)
         throw Error("STOP_UNCONFIRMED");
       const state = journal.managedFeedback(record, stop.lifecycle);
-      if (state.cleanup !== "verified") {
+      if (detached && state.cleanup !== "verified") {
         const ack = await call("detached", target);
         if (ack.detached !== true || !ack.lifecycle)
           throw Error("STOP_UNCONFIRMED");
@@ -383,9 +383,10 @@ export async function managed(path) {
   process.once("SIGTERM", interrupt);
   try {
     const device = journal.deviceScope(cfg);
-    await retryDetached(call, device);
-    if (cancelled) throw Error("CANCELLED");
     ipc = await listenLocal([{ service: s, action }], () => ready);
+    if (cancelled) throw Error("CANCELLED");
+    journal.recoverManaged(s, device);
+    await retryDetached(call, device);
     if (cancelled) throw Error("CANCELLED");
     record = journal.allocate(
       s,

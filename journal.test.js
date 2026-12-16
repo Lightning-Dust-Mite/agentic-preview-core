@@ -416,3 +416,73 @@ test("legacy route-only proof remains pending through receipt compaction", async
   assert.throws(() => j.confirmWithdrawal(c, null), /BINDING_CONFLICT/);
   assert.throws(() => j.confirmWithdrawal(c, 123), /BINDING_CONFLICT/);
 });
+
+test("a restarted owner revokes only the exact managed route without attesting local teardown", async () => {
+  const { retryDetached } = await import("./device.js");
+  const { pub, pending, device, receipt, target } = managedFixture();
+  const config = { name: "workshop", root };
+  const live = j.attachManaged(pending, pub);
+  const other = managedFixture();
+  const sibling = j.attachManaged(other.pending, other.pub);
+  const abandoned = j.allocate(config, "managed", Date.now() + 90000, device);
+  const local = j.allocate(config, "local", Date.now() + 90000);
+  const log = [];
+  const stop = async (action, body) => {
+    log.push([action, body]);
+    return { stopped: true, lifecycle: receipt(false) };
+  };
+  j.recoverManaged({ ...config, name: "wrong" }, device);
+  await retryDetached(stop, device);
+  assert.deepEqual(log, []);
+  assert.equal(j.observe(live).desired, "active");
+  j.recoverManaged(config, device);
+  const lost = j.observe(live);
+  assert.equal(lost.desired, "stopped");
+  assert.equal(lost.access, "unknown");
+  assert.equal(lost.cleanup, "action-required");
+  await retryDetached(stop, device);
+  assert.deepEqual(log, [["stop", target]]);
+  const revoked = j.observe(live);
+  assert.equal(revoked.access, "revoked");
+  assert.equal(revoked.nextAction, "inspect");
+  assert.equal(revoked.cleanup, "action-required");
+  assert.equal(j.observe(abandoned).access, "unknown");
+  assert.equal(j.observe(abandoned).cleanup, "action-required");
+  assert.equal(j.observe(sibling).desired, "active");
+  assert.equal(j.observe(local).desired, "active");
+  j.recoverManaged(config, device);
+  await retryDetached(stop, device);
+  assert.deepEqual(log, [["stop", target]]);
+  assert.deepEqual(j.pendingManaged(device), []);
+  assert.throws(
+    () => j.managedFeedback(live, receipt(true)),
+    /STALE_GENERATION/,
+  );
+});
+
+test("recovery preserves uncertain supervisor exit and backs off after a lost stop", async () => {
+  const { retryDetached } = await import("./device.js");
+  const { pub, pending, device, receipt, target } = managedFixture();
+  const live = j.attachManaged(pending, pub);
+  j.detachManaged(live, false);
+  let attempts = 0;
+  const call = async (action, data) => {
+    assert.equal(action, "stop");
+    assert.deepEqual(data, target);
+    attempts++;
+    if (attempts === 1) throw Error("LOST_RESPONSE");
+    return { stopped: true, lifecycle: receipt(false) };
+  };
+  await assert.rejects(retryDetached(call, device, target), /LOST_RESPONSE/);
+  j.recoverManaged({ name: "workshop", root }, device);
+  await retryDetached(call, device);
+  assert.equal(attempts, 1);
+  const r = j.observe(live);
+  assert.equal(r.access, "unknown");
+  assert.ok(Date.parse(r.retryAt) > Date.now());
+  j.managedFeedback(live, null);
+  await retryDetached(call, device, target);
+  assert.equal(attempts, 2);
+  assert.equal(j.observe(live).access, "revoked");
+  assert.equal(j.observe(live).cleanup, "action-required");
+});

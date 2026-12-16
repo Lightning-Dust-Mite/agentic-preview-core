@@ -621,17 +621,73 @@ export function detachManaged(target, confirmed) {
     return save(db, item);
   });
 }
-export function pendingManaged(device) {
-  return transaction(false, (db) =>
-    all(db)
-      .filter(
-        (item) =>
-          item.device === device &&
-          item.managedState === "detached" &&
-          item.record.cleanup !== "verified",
+// Only after acquiring both the exclusive gateway and this checkout's
+// owner socket. An interrupted connector has lost its in-memory route.
+// That is not proof of supervisor exit. Persist the intent before any IO.
+export function recoverManaged(service, device) {
+  const current = scope(realpathSync(service.root));
+  transaction(true, (db) => {
+    for (const item of all(db)) {
+      const r = item.record;
+      if (
+        !device ||
+        item.device !== device ||
+        item.scope !== current ||
+        item.name !== service.name ||
+        r.exposure !== "managed" ||
+        r.cleanup === "verified" ||
+        !["allocating", "attached"].includes(item.managedState)
       )
-      .map((item) => item.record),
+        continue;
+      item.record = intent(r, "restart");
+      item.record.cleanup = "action-required";
+      item.record.nextAction = "inspect";
+      item.managedState = "unknown";
+      save(db, item);
+    }
+  });
+}
+
+// An allocation without a confirmed remote binding has only local IDs.
+// Never send them to the operator or acknowledge an unobserved detach.
+export function managedRetries(device) {
+  return transaction(false, (db) =>
+    all(db).flatMap((item) => {
+      const record = item.record;
+      if (
+        !device ||
+        item.device !== device ||
+        record.exposure !== "managed" ||
+        record.desired !== "stopped" ||
+        record.cleanup === "verified"
+      )
+        return [];
+      if (item.managedState === "detached") return [{ record, detached: true }];
+      if (
+        item.managedState === "unknown" &&
+        record.access !== "revoked" &&
+        record.resources.some(
+          (r) =>
+            r.kind === "route" &&
+            r.ownership === "exclusive" &&
+            r.id === record.id,
+        ) &&
+        record.resources.some(
+          (r) =>
+            r.kind === "device-binding" &&
+            r.ownership === "exclusive" &&
+            r.id === record.generation,
+        )
+      )
+        return [{ record, detached: false }];
+      return [];
+    }),
   );
+}
+export function pendingManaged(device) {
+  return managedRetries(device)
+    .filter((item) => item.detached)
+    .map((item) => item.record);
 }
 export function managedFeedback(target, value, retryAt = null) {
   return transaction(true, (db) => {
