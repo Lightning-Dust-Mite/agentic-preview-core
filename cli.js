@@ -94,14 +94,20 @@ async function prepare(services, requireOnline) {
             flush: true,
           });
       }
-      if (suspended)
-        return ["publish", "update", "share", "check"].includes(op)
-          ? { error: "REVIEW_SUSPENDED" }
-          : {
-              name,
-              state: "suspended",
-              ...(route.current?.() ? { lifecycle: route.current() } : {}),
-            };
+      if (suspended) {
+        if (["publish", "update", "share", "check"].includes(op))
+          return { error: "REVIEW_SUSPENDED" };
+        const status = { name, state: "suspended" };
+        const current = route.current?.();
+        if (!current) return status;
+        // The review helper can confirm withdrawal after this route stops
+        // polling. Read only the suspended generation, without a heartbeat.
+        try {
+          return { ...status, lifecycle: journal.observe(current) };
+        } catch (error) {
+          return { ...status, error: journal.journalError(error) };
+        }
+      }
       return action(op);
     };
   }

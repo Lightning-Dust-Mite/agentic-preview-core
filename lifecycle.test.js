@@ -296,6 +296,120 @@ const { socketPath } = await import("./registry.js");
 if (previousHome === undefined) delete process.env.HOME;
 else process.env.HOME = previousHome;
 after(() => rmSync(sandbox, { recursive: true, force: true }));
+
+test("suspended review follows durable withdrawal across named CLI and MCP calls", async (t) => {
+  assert.ok(socketPath(".").startsWith(sandbox + "/"));
+  const journal = await import("./lifecycle.js");
+  const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+  const { StdioClientTransport } =
+    await import("@modelcontextprotocol/sdk/client/stdio.js");
+  const app = http.createServer().listen(0, "127.0.0.1");
+  await once(app, "listening");
+  t.after(() => app.close());
+  const cli = fileURLToPath(new URL("./cli.js", import.meta.url));
+  const env = { HOME: sandbox, PATH: "/bin:/usr/bin:/usr/sbin" };
+  const root = process.cwd(),
+    name = "review-receipt",
+    host = name + ".example.test";
+  const file = join(sandbox, "review-fixture.json");
+  writeFileSync(
+    file,
+    JSON.stringify({
+      team: "fixture",
+      services: [
+        {
+          name,
+          root,
+          host,
+          aud: "e".repeat(64),
+          reviewers: ["viewer@example.test"],
+          pid: process.pid,
+          port: app.address().port,
+          seconds: 300,
+        },
+      ],
+    }),
+    { mode: 0o600 },
+  );
+  const child = spawn(process.execPath, [cli, "serve", file], { env });
+  t.after(async () => {
+    if (child.exitCode === null && !child.signalCode) {
+      const done = once(child, "exit");
+      child.kill();
+      await done;
+    }
+  });
+  const ready = await Promise.race([
+    once(child.stdout, "data"),
+    once(child, "exit"),
+  ]);
+  assert.match(String(ready[0]), /ready/);
+  const run = async (...args) =>
+    JSON.parse(
+      (await promisify(execFile)(process.execPath, [cli, ...args], { env }))
+        .stdout,
+    );
+  const client = new Client({ name: "fixture", version: "1" });
+  await client.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [cli, "mcp"],
+      env,
+    }),
+  );
+  t.after(() => client.close());
+  const tool = async (op, args = {}) =>
+    (await client.callTool({ name: "preview_" + op, arguments: args }))
+      .structuredContent;
+  const {
+    url,
+    lifecycle: { id, generation },
+  } = await run("publish", name);
+  const key = {
+    root,
+    name,
+    id,
+    generation,
+    url,
+    provider: "gitlab",
+    projectId: "12",
+    botId: 42,
+    number: 9,
+    head: "d".repeat(40),
+  };
+  journal.bindReview(key);
+  journal.publishingNote(key);
+  // A provider acknowledges a note after local suspension. The separate
+  // review job can later verify withdrawal without restarting the connector.
+  journal.requestSuspension(key);
+  await run("suspend", name, id, generation);
+  journal.publishedNote(key, 45);
+  async function check(cleanup, outcome) {
+    const receipt = await run("inspect", id);
+    assert.equal(receipt.access, "revoked");
+    assert.equal(receipt.cleanup, cleanup);
+    assert.equal(
+      receipt.resources.find((r) => r.kind === "review").outcome,
+      outcome,
+    );
+    assert.deepEqual(await tool("inspect", { id }), receipt);
+    const { name: service, ...lifecycle } = receipt;
+    assert.equal(service, name);
+    const expected = { name, state: "suspended", lifecycle };
+    assert.deepEqual(await run("get", name), expected);
+    assert.deepEqual(await tool("get", { name }), expected);
+    assert.deepEqual(await tool("list"), { services: [expected] });
+  }
+  await check("pending", "pending");
+  journal.confirmWithdrawal(key, 45);
+  await check("verified", "released");
+  for (const op of ["publish", "update", "share", "check"])
+    assert.deepEqual(await tool(op, { name }), {
+      error: "REVIEW_SUSPENDED",
+    });
+  assert.ok(app.listening);
+});
+
 await import("./transport-checks.js");
 await import("./provider/start-checks.js");
 

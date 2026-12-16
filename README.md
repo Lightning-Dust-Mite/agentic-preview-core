@@ -118,6 +118,8 @@ For a deleted checkout, use `preview owner-history` in a trusted interactive own
 
 A connected self-hosted service checks for stop requests while running. After a crash, restart the trusted connector to recover old in-memory routes once it holds the exclusive gateway. The route receipt covers this preview only. Use the [provider rollback guide](provider/README.md#stop-or-dismantle) for a full device teardown. A bound review retires its Access audience after stop. Use a freshly approved audience for another review.
 
+When a suspended preview has a pending `review` resource, the bot note may still contain a link. Follow [review recovery](review/README.md#recovery) with the original binding. Check `preview inspect ID` for the withdrawal result. Confirmed cleanup leaves the preview suspended.
+
 Managed acknowledgement requires confirmed local shutdown. An owner with the same paired device at `~/.preview-local/device.json` can run `preview retry ID GENERATION` after `retryAt` to resend a proven detachment without starting the app. A managed startup also checks up to four eligible detached entries. Missing proof, a different device or an unconfirmed supervisor exit requires owner inspection. A missing socket alone proves nothing about cleanup.
 
 ### Local receipt storage
