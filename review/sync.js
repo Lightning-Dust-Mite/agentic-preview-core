@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { checkDir, privateText } from "../registry.js";
 import {
-  provider,
+  reviewJob,
   requireRule,
   signingKey,
   verifyDelivery,
@@ -440,12 +440,19 @@ async function main() {
   const c = JSON.parse(privateText(path));
   scope(c);
   if (mode === "bind") requireRule(realpathSync(c.root) === c.root);
-  const api = provider(c);
+  const prepare = reviewJob(c);
   const deliver = async (digest) => {
     const db = new DatabaseSync(join(dir, "reviews.sqlite"));
     try {
-      return await transaction(db, c, digest, () =>
-        reconcile(c, api, preview, inspect, undefined, mode === "bind"),
+      return await transaction(db, c, digest, async () =>
+        reconcile(
+          c,
+          await prepare(),
+          preview,
+          inspect,
+          undefined,
+          mode === "bind",
+        ),
       );
     } finally {
       db.close();

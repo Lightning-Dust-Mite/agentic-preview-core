@@ -7,10 +7,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { listen, reconcile, transaction } from "./sync.js";
+import { reviewJob } from "./provider.js";
 
 const key = randomBytes(32);
 const binding = {
   provider: "github",
+  installationId: 47,
   id: crypto.randomUUID(),
   generation: crypto.randomUUID(),
   head: "a".repeat(40),
@@ -26,8 +28,16 @@ const binding = {
 const oldHead = "a".repeat(40);
 const payload = JSON.stringify(
   {
+    action: "synchronize",
+    installation: { id: 47 },
+    number: 2,
     repository: { id: 4, full_name: "owner/example" },
-    pull_request: { number: 2, title: "測試", head: { sha: oldHead } },
+    pull_request: {
+      number: 2,
+      title: "測試",
+      base: { repo: { id: 4 } },
+      head: { sha: oldHead, repo: { id: 4 } },
+    },
   },
   null,
   2,
@@ -203,4 +213,100 @@ test("GitLab HTTP delivery is serialized and can retry failed reconciliation", a
   assert.equal(await first, 503);
   assert.equal(await send(server, { headers, body }), 204);
   assert.equal(calls, 2);
+});
+
+test("GitHub App job rejects foreign events and rechecks token scope before each reconciliation", async (t) => {
+  const config = {
+    ...binding,
+    botId: 53,
+    token: randomBytes(32).toString("hex"),
+  };
+  const event = JSON.parse(payload);
+  const repository = event.repository;
+  const one = { total_count: 1, repositories: [repository] };
+  const calls = [];
+  let response;
+  const api = async (url, options) => {
+    calls.push(url);
+    assert.equal(options.method, "GET");
+    assert.equal(options.redirect, "error");
+    assert.equal(options.headers.Authorization, "Bearer " + config.token);
+    if (url === "https://api.github.com/installation/repositories?per_page=2")
+      return response;
+    assert.equal(url, "https://api.github.com/repos/owner/example/pulls/2");
+    return Response.json({
+      number: 2,
+      base: { repo: repository },
+      state: "closed",
+    });
+  };
+  for (const installationId of [undefined, 0, -1, "47", 1.2, 2 ** 54])
+    assert.throws(
+      () => reviewJob({ ...config, installationId }, api),
+      /INSTALLATION_REQUIRED/,
+    );
+  const prepare = reviewJob(config, api);
+  const db = new DatabaseSync(":memory:");
+  let reconciled = 0;
+  const server = await listen(config, (digest) =>
+    transaction(db, config, digest, async () => {
+      const provider = await prepare();
+      assert.deepEqual(await provider.read(), { closed: true });
+      reconciled++;
+    }),
+  );
+  t.after(() => {
+    server.close();
+    db.close();
+  });
+  function signed(diff) {
+    const body = JSON.stringify({ ...event, ...diff });
+    return send(server, {
+      body,
+      headers: {
+        "x-hub-signature-256":
+          "sha256=" +
+          createHmac("sha256", config.secret).update(body).digest("hex"),
+      },
+    });
+  }
+  for (const diff of [
+    { installation: undefined },
+    { installation: { id: 99 } },
+    { action: "edited" },
+    { number: 1 },
+    { pull_request: { ...event.pull_request, head: { repo: { id: 5 } } } },
+    { pull_request: { ...event.pull_request, base: { repo: { id: 5 } } } },
+  ])
+    assert.equal(await signed(diff), 403);
+  assert.equal(calls.length, 0);
+
+  for (const bad of [
+    new Response(null, { status: 401 }),
+    new Response(null, { status: 302 }),
+    Response.json(one, { status: 206 }),
+    Response.json(one, {
+      headers: { link: '<https://example.test/>; rel="next"' },
+    }),
+    Response.json(one, { headers: { "content-range": "items 0-0/2" } }),
+    Response.json({ ...one, total_count: 2 }),
+    Response.json({ ...one, repositories: [repository, repository] }),
+    Response.json({ ...one, repositories: [{ ...repository, id: 7 }] }),
+    Response.json({
+      ...one,
+      repositories: [{ ...repository, full_name: "other/example" }],
+    }),
+  ]) {
+    response = bad;
+    assert.equal(await signed({}), 503);
+    assert.equal(reconciled, 0);
+  }
+  assert.equal(calls.length, 9);
+  for (const action of ["opened", "synchronize", "closed", "reopened"]) {
+    response = Response.json(one);
+    assert.equal(await signed({ action }), 204);
+    assert.equal(await signed({ action }), 204);
+  }
+  assert.equal(calls.length, 17);
+  assert.equal(reconciled, 4);
 });
