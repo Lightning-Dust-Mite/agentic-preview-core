@@ -379,3 +379,88 @@ for (const name of ["github", "gitlab"])
       assert.equal(own.body, marker + "\nmanual edit");
     },
   );
+
+for (const name of ["github", "gitlab"]) {
+  const gh = name === "github";
+  const note = {
+    id: 71,
+    [gh ? "user" : "author"]: { id: botId },
+    body: "<!-- preview:" + name + ":37:2 -->\nwithdrawn\n<!-- /preview -->",
+  };
+  const next = gh
+    ? { link: '<https://untrusted.example.test/notes?page=2>; rel="next"' }
+    : { "x-next-page": "2" };
+  test(
+    name +
+      " scans short comment pages before confirming absence or creating a note",
+    async () => {
+      for (const withdraw of [true, false]) {
+        const pages = [];
+        const api = provider({ ...c, provider: name }, async (url, options) => {
+          const u = new URL(url);
+          assert.equal(
+            u.origin,
+            gh ? "https://api.github.com" : "https://gitlab.com",
+          );
+          assert.equal(options.method, "GET");
+          pages.push(u.searchParams.get("page"));
+          return pages.length === 1
+            ? Response.json([], {
+                headers: gh || withdraw ? next : { "x-total-pages": "2" },
+              })
+            : Response.json([note]);
+        });
+        let remembered;
+        const id = await api.upsert("withdrawn", () => {}, withdraw, {
+          create: !withdraw,
+          remember: (value) => {
+            remembered = value;
+          },
+          start: () => assert.fail("duplicate note"),
+        });
+        assert.equal(id, note.id);
+        assert.equal(remembered, note.id);
+        assert.deepEqual(pages, ["1", "2"]);
+      }
+    },
+  );
+
+  test(
+    name + " rejects incomplete withdrawal reads and ambiguous bot notes",
+    async () => {
+      for (const reason of ["partial", "duplicate", "limit"]) {
+        let calls = 0;
+        const api = provider({ ...c, provider: name }, async (_, options) => {
+          assert.equal(options.method, "GET");
+          calls++;
+          if (reason === "partial")
+            return Response.json([note], { status: 206 });
+          if (reason === "duplicate")
+            return calls === 1
+              ? Response.json([note], { headers: next })
+              : Response.json([{ ...note, id: 72 }]);
+          return Response.json([], {
+            headers: gh ? next : { "x-next-page": String(calls + 1) },
+          });
+        });
+        await assert.rejects(
+          api.upsert(
+            "withdrawn",
+            () => {},
+            true,
+            reason === "limit" ? {} : { id: note.id },
+          ),
+          reason === "partial"
+            ? /BAD_COMMENTS/
+            : reason === "duplicate"
+              ? /COMMENT_CONFLICT/
+              : /COMMENT_PAGE_LIMIT/,
+        );
+        assert.equal(
+          calls,
+          reason === "limit" ? 20 : reason === "duplicate" ? 2 : 1,
+        );
+      }
+    },
+  );
+}

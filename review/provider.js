@@ -126,10 +126,14 @@ export function provider(c, send = fetch) {
       body: body === undefined ? undefined : JSON.stringify({ body }),
     });
     requireRule(response.ok, "PROVIDER_" + response.status);
-    return response.json();
+    return {
+      value: await response.json(),
+      headers: response.headers,
+      status: response.status,
+    };
   }
   async function read() {
-    const r = await request(requestPath);
+    const { value: r } = await request(requestPath);
     requireRule(
       gh
         ? r.number === c.number &&
@@ -155,15 +159,41 @@ export function provider(c, send = fetch) {
     return { closed, head };
   }
   async function findNote() {
-    let own;
+    let own,
+      totalPages = 0;
     for (let page = 1; page <= 20; page++) {
-      const list = await request(
+      const {
+        value: list,
+        headers: h,
+        status,
+      } = await request(
         comments +
           "?per_page=100&page=" +
           page +
           (gh ? "" : "&order_by=created_at&sort=asc"),
       );
-      requireRule(Array.isArray(list), "BAD_COMMENTS");
+      // A partial page cannot prove absence, uniqueness or withdrawal.
+      // Always construct the next URL locally. Never forward bot credentials
+      // to a URL taken from a pagination header.
+      const next = h.get("x-next-page");
+      const total = h.get("x-total-pages");
+      requireRule(
+        status === 200 &&
+          Array.isArray(list) &&
+          list.length <= 100 &&
+          (total === null || /^\d+$/.test(total)) &&
+          !h.has("content-range") &&
+          (!next || next === String(page + 1)) &&
+          (!h.has("x-page") || h.get("x-page") === String(page)),
+        "BAD_COMMENTS",
+      );
+      totalPages = Math.max(totalPages, Number(total));
+      const more =
+        page < totalPages ||
+        next ||
+        /;\s*rel\s*=\s*(?:"[^"]*\bnext\b[^"]*"|next\b)/i.test(
+          h.get("link") ?? "",
+        );
       for (const item of list) {
         if (
           (gh ? item.user : item.author)?.id !== c.botId ||
@@ -176,7 +206,7 @@ export function provider(c, send = fetch) {
         );
         own = item;
       }
-      if (list.length < 100) break;
+      if (list.length < 100 && !more) break;
       requireRule(page < 20, "COMMENT_PAGE_LIMIT");
     }
     return own;
@@ -233,7 +263,7 @@ export function provider(c, send = fetch) {
       ? (gh ? "/issues/comments/" : comments + "/") + own.id
       : comments;
     if (!own && proof) proof.start();
-    const updated = await request(
+    const { value: updated } = await request(
       path,
       own ? (gh ? "PATCH" : "PUT") : "POST",
       body,
