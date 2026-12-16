@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { appResponse } from "./app-cookies.js";
 import { upgrade } from "./websocket.js";
 import http from "node:http";
@@ -46,7 +47,27 @@ const pick = (headers, keys) =>
   Object.fromEntries(
     keys.filter((k) => headers[k] != null).map((k) => [k, headers[k]]),
   );
+// Only sockets already connected before a check begins can share that
+// observation. Never reuse an in-flight or completed ownership decision.
+export function connectedChecks() {
+  const pending = new WeakMap();
+  return (route, epoch) => {
+    const waiting = pending.get(route);
+    if (waiting && waiting.epoch === epoch) return waiting.result;
+    const batch = { epoch };
+    pending.set(route, batch);
+    batch.result = delay(5)
+      .then(() => {
+        if (pending.get(route) !== batch) return false;
+        pending.delete(route);
+        return epoch === route.epoch() && route.active() && route.owned();
+      })
+      .catch(() => false);
+    return batch.result;
+  };
+}
 export function gateway(routes, verify, managed) {
+  const checkConnected = connectedChecks();
   async function serve(req, res) {
     const reject = (code) => {
       if (res.headersSent) return res.destroy();
@@ -124,7 +145,9 @@ export function gateway(routes, verify, managed) {
       return;
     }
     if (
-      !(await route.owned()) ||
+      !(await checkConnected(route, epoch)) ||
+      epoch !== route.epoch() ||
+      upstream.destroyed ||
       !route.active() ||
       peer.destroyed ||
       until <= Date.now()

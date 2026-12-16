@@ -4,7 +4,7 @@ import { once } from "node:events";
 import http from "node:http";
 import { generateKeyPair, SignJWT } from "jose";
 import { register, config } from "./registry.js";
-import { gateway, access } from "./gateway.js";
+import { gateway, access, connectedChecks } from "./gateway.js";
 async function listen(t, server) {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -190,4 +190,92 @@ test("managed requests negotiate identity for metered asset ranges", async (t) =
     for await (const chunk of res) payload += chunk;
     assert.equal(payload, "data");
   }
+});
+
+test("a connection from a previous publication cannot send bytes after ownership verification", async (t) => {
+  let hits = 0,
+    epoch = 1;
+  const app = await listen(
+    t,
+    http.createServer((req, res) => {
+      hits++;
+      res.end("ok");
+    }),
+  );
+  const host = "site.example.org";
+  const route = {
+    service: { host, port: app },
+    epoch: () => epoch,
+    active: () => true,
+    connections: new Set(),
+    async owned() {
+      epoch++;
+      return true;
+    },
+  };
+  const port = await listen(
+    t,
+    gateway([route], null, async () => ({
+      until: Date.now() + 5000,
+      budget: 2,
+    })),
+  );
+  const status = await new Promise((resolve, reject) =>
+    http
+      .get({ hostname: "127.0.0.1", port, headers: { host } }, (res) => {
+        res.resume();
+        resolve(res.statusCode);
+      })
+      .on("error", reject),
+  );
+  assert.equal(status, 503);
+  assert.equal(hits, 0);
+});
+
+test("only sockets connected before the same route observation may share it", async () => {
+  const observe = connectedChecks();
+  let epoch = 1,
+    calls = 0;
+  const started = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  const route = {
+    epoch: () => epoch,
+    active: () => true,
+    owned: async () => {
+      if (++calls === 1) {
+        started.resolve();
+        await release.promise;
+        return true;
+      }
+      return false;
+    },
+  };
+  const group = Array.from({ length: 6 }, () => observe(route, 1));
+  await started.promise;
+  const next = observe(route, 1);
+  assert.equal(await next, false);
+  assert.equal(calls, 2);
+  release.resolve();
+  assert.deepEqual(await Promise.all(group), Array(6).fill(true));
+  assert.equal(await observe(route, 1), false);
+  assert.equal(calls, 3);
+  const stale = observe(route, 1);
+  epoch++;
+  const latest = observe(route, 2);
+  const other = observe({ ...route, owned: async () => true }, 2);
+  assert.deepEqual(await Promise.all([stale, latest, other]), [
+    false,
+    false,
+    true,
+  ]);
+  assert.equal(calls, 4);
+  const flaky = {
+    ...route,
+    owned() {
+      throw Error("unavailable");
+    },
+  };
+  assert.equal(await observe(flaky, 2), false);
+  flaky.owned = async () => true;
+  assert.equal(await observe(flaky, 2), true);
 });
