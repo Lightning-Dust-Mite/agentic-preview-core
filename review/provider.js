@@ -422,6 +422,10 @@ export function provider(c, send = fetch) {
         persisted?.id === updated.id && persisted.body === body,
         "UNCONFIRMED_COMMENT",
       );
+    } else {
+      // A stop can land while the provider writes the link. Preserve the
+      // note ID above for recovery before rejecting a stale acknowledgement.
+      recheck();
     }
     return updated.id;
   }

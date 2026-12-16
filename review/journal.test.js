@@ -82,6 +82,7 @@ for (const platform of ["github", "gitlab"])
         ignore = false,
         loseReply = false,
         onList,
+        onWrite,
         note;
       const send = async (url, options) => {
         if (url.endsWith("/7"))
@@ -114,6 +115,7 @@ for (const platform of ["github", "gitlab"])
           [gh ? "user" : "author"]: { id: 19 },
         };
         if (!ignore) note = reply;
+        onWrite?.(options.method);
         if (loseReply) throw Error("LOST_REPLY");
         return Response.json(reply);
       };
@@ -197,6 +199,33 @@ for (const platform of ["github", "gitlab"])
       note = delayed;
       assert.equal((await uncertain.sync()).cleanup, "verified");
       assert.ok(!note.body.includes(uncertain.config.url));
+
+      // A provider can accept a publication before the local stop and
+      // return its acknowledgement after the route has already drained.
+      note = undefined;
+      for (const method of ["POST", gh ? "PATCH" : "PUT"]) {
+        const writing = await publish(false);
+        onWrite = (verb) => {
+          assert.equal(verb, method);
+          writing.route.stop();
+        };
+        await assert.rejects(writing.sync(true), /PUBLICATION_CHANGED/);
+        onWrite = undefined;
+        assert.equal(writing.route.active(), false);
+        const pending = journal.observe(writing.config);
+        assert.equal(pending.access, "revoked");
+        assert.equal(pending.cleanup, "pending");
+        assert.ok(note.body.includes(writing.config.url));
+        const noteId = note.id;
+        note.id++;
+        await assert.rejects(writing.sync(), /COMMENT_CONFLICT/);
+        assert.equal(journal.observe(writing.config).cleanup, "pending");
+        note.id = noteId;
+        const recovered = await writing.sync();
+        assert.equal(recovered.comment, noteId);
+        assert.equal(recovered.cleanup, "verified");
+        assert.ok(!note.body.includes(writing.config.url));
+      }
 
       // A local stop during a provider read must not strand the old link
       // when no further events arrive for this still-open review.
