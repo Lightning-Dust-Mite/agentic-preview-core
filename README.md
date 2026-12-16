@@ -167,6 +167,12 @@ Use `preview stop NAME`, the corresponding MCP tool or Ctrl-C to close the local
 
 The connector launches a private copy of the verified executable. The temporary directory must allow execution. Shutdown allows the child five seconds for a graceful exit before forcing termination of that child. Treat TUNNEL_EXIT_UNCONFIRMED or abrupt parent termination as incomplete cleanup. Check the device in the control plane and revoke its credentials before reuse.
 
+### Restore Vite hot updates in a managed test
+
+If edits stop appearing after a short connection expires, save any unsent form input first. Reload the private preview once. A reload resets page state and requests a new grant. In our local Vite 8.4.1 test, the browser blocked a reconnect worker when the socket closed. Keep the preview policy intact. Change a line of text to confirm updates resume in place.
+
+A reload only works while you still have access, the preview is live, the connector and app are online, and transfer capacity remains. If access is denied, stop retrying. Ask the owner to check the dashboard and share a current authorized link if needed. Reloading cannot restore revoked access or restart a stopped preview.
+
 ### Try Next.js Fast Refresh in a managed test
 
 Use a disposable development worktree. In our Next.js 16.5.1 Pages Router test, default Turbopack opened the socket but reloaded the entire page after a code edit. The preview policy blocked dynamic code evaluation. A successful WebSocket connection alone does not establish that Fast Refresh works.
