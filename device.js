@@ -197,13 +197,62 @@ export function managedStatus(
   expires,
   now = Date.now(),
   binding,
+  previous,
 ) {
+  const pages =
+    binding?.previewDomain === "pages.dev" &&
+    validEntry(binding) &&
+    z.uuidv4().safeParse(pub.id).success &&
+    pub.host === pub.id + ".pages.dev" &&
+    domain.safeParse(pub.host).success;
+  // Assignment can shorten a versioned lease. A subsequent response may
+  // never undo a shorter deadline, including one already observed locally.
+  const heldUntil = previous?.resumeBefore
+    ? Date.parse(previous.resumeBefore)
+    : Infinity;
+  const versioned = pages && z.uuidv4().safeParse(pub.generation).success;
   if (
-    ack.expires !== pub.expires ||
-    expires <= now ||
-    expires > pub.expires * 1000
+    !Number.isSafeInteger(ack.expires) ||
+    ack.expires > pub.expires ||
+    (!versioned && ack.expires !== pub.expires) ||
+    expires > pub.expires * 1000 ||
+    !(now < heldUntil)
   )
     throw Error("INVALID_LEASE");
+  expires = Math.min(
+    expires,
+    ack.expires * 1000,
+    previous ? Date.parse(previous.expires) : Infinity,
+  );
+  if (!(now < expires)) throw Error("INVALID_LEASE");
+  if (ack.suspended !== undefined || ack.resumeBefore !== undefined) {
+    const resume = ack.resumeBefore * 1000;
+    if (
+      !versioned ||
+      healthy !== true ||
+      ack.suspended !== true ||
+      ack.entryReady !== false ||
+      ack.routed !== false ||
+      Object.keys(ack).length !== 5 ||
+      !Number.isSafeInteger(ack.resumeBefore) ||
+      ack.resumeBefore > ack.expires ||
+      !(
+        now < resume &&
+        resume <= now + 120000 &&
+        Math.min(expires, resume) <= heldUntil
+      )
+    )
+      throw Error("INVALID_LEASE");
+    return {
+      name,
+      kind: "live-worktree",
+      managed: true,
+      state: "suspended",
+      remoteHealth: "unverified",
+      expires: new Date(expires).toISOString(),
+      resumeBefore: new Date(Math.min(expires, resume)).toISOString(),
+    };
+  }
   // A Pages project is a transport identity, never a shareable origin.
   // Derive the link only from the local pairing and the checked publication.
   let url, entryExpires;
@@ -216,13 +265,9 @@ export function managedStatus(
       ack.routed === false &&
       ack.entryReady === true &&
       Number.isSafeInteger(ack.entryExpires) &&
-      ack.entryExpires <= pub.expires &&
+      ack.entryExpires <= ack.expires &&
       ack.entryExpires * 1000 > now &&
-      binding?.previewDomain === "pages.dev" &&
-      validEntry(binding) &&
-      z.uuidv4().safeParse(pub.id).success &&
-      pub.host === pub.id + ".pages.dev" &&
-      domain.safeParse(pub.host).success
+      pages
     ) {
       url = "https://" + binding.entryDomain + "/p/" + pub.id;
       entryExpires = new Date(
@@ -479,7 +524,6 @@ export async function managed(path) {
     if (cancelled || shutdown) throw Error("CANCELLED");
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
-    expiryTimer = setTimeout(stop, expires - Date.now());
     watch = setInterval(() => {
       try {
         if (journal.observe(record).desired === "active") return;
@@ -592,7 +636,12 @@ export async function managed(path) {
   }
   async function beat() {
     const now = Date.now();
-    if (!route.active() || now >= pub.expires * 1000 || !(await route.owned()))
+    if (
+      !route.active() ||
+      now >= expires ||
+      (status?.resumeBefore && now >= Date.parse(status.resumeBefore)) ||
+      !(await route.owned())
+    )
       throw Error("SERVICE_OFFLINE");
     const healthy = connection ? await connection.ready() : false;
     if ((connection && !healthy) || shutdown || cancelled)
@@ -611,12 +660,27 @@ export async function managed(path) {
     )
       throw Error("BINDING_LOST");
     if (shutdown || cancelled) throw Error("CANCELLED");
-    validUntil = Math.min(expires, now + 30000);
+    status = managedStatus(
+      s.name,
+      pub,
+      healthy,
+      ack,
+      expires,
+      Date.now(),
+      cfg,
+      status,
+    );
+    expires = Date.parse(status.expires);
+    const cutoff = status.resumeBefore
+      ? Date.parse(status.resumeBefore)
+      : expires;
+    validUntil = Math.min(cutoff, now + 30000);
     if (validUntil <= Date.now()) throw Error("EXPIRED");
-    record = journal.observe(record, true);
+    record = journal.observe(record, !status.resumeBefore);
     if (record.desired !== "active") throw Error("CANCELLED");
-    status = managedStatus(s.name, pub, healthy, ack, expires, Date.now(), cfg);
     if (versioned) status.lifecycle = record;
+    clearTimeout(expiryTimer);
+    expiryTimer = setTimeout(stop, cutoff - Date.now());
     timer = setTimeout(
       () =>
         beat().catch((error) => {
