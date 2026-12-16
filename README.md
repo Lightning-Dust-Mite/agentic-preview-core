@@ -10,7 +10,7 @@ PeekFinch keeps the Agentic Preview repository name, `preview` CLI and `private-
 
 Use Node 24, npm, Git, `ps` and `lsof` on a disposable developer machine. An earlier signed candidate passed installation smoke tests on Ubuntu 24.04 and macOS 15 on both Intel and Apple silicon. Check the results for your exact revision. Windows is unsupported.
 
-Choose **one** installation path below. Both install locked runtime dependencies under `~/.local/share/preview` and refuse to overwrite an existing installation. Keep the operator’s configuration, binaries and credentials outside the agent sandbox. Code running with your full account permissions can modify them.
+Choose **one** installation path below. Each installs locked runtime dependencies under `~/.local/share/preview` and refuses to overwrite an existing installation. Keep the operator’s configuration, binaries and credentials outside the agent sandbox. Code running with your full account permissions can modify them.
 
 ### Verify an evaluation archive
 
@@ -21,6 +21,18 @@ bash scripts/install-verified.sh RUN_ID COMMIT_SHA
 ```
 
 Before extraction the installer checks the archive digest and GitHub attestation against the repository, candidate workflow, branch, supplied commit and hosted runner requirement. These checks establish origin and integrity. Review, production readiness and remote access require separate evidence.
+
+### Verify a published release
+
+This development build has no approved release tag. Once a stable [release](https://github.com/Lightning-Dust-Mite/agentic-preview-core/releases) is available, use a trusted checkout and an authenticated GitHub CLI with attestation verification, the `isImmutable` release field and `release verify-asset` support. Copy the stable tag, full reviewed main commit and 64-character lowercase archive SHA-256 from the approved release announcement. Obtain these pins independently of the downloaded files.
+
+```sh
+bash scripts/install-verified.sh TAG COMMIT_SHA ARCHIVE_SHA256
+```
+
+The script checks the published tag before download and again before extraction. It accepts lightweight tags or a single annotated tag pointing directly to the reviewed commit. It requires an exact match to the supplied digest, the checksum file and the same candidate provenance described above. For immutable releases it also checks GitHub's release attestation. If a check fails, stop and verify all three pins.
+
+Maintainers should preserve the original `preview.tar.gz` and `SHA256SUMS` from the successful signed candidate before the seven-day artifact expiry. Publish those exact files only after independent release approval. GitHub's automatic source archives have different bytes. Retain the reviewed commit, archive digest and verified candidate run in the release evidence.
 
 ### Try a trusted checkout
 
@@ -34,7 +46,7 @@ npm test
 
 ## Connect a test app
 
-After either installation, run this in each terminal that uses the CLI. Confirm it resolves to your installed `~/.local/bin/preview`.
+After installation, run this in each terminal that uses the CLI. Confirm it resolves to your installed `~/.local/bin/preview`.
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
