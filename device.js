@@ -159,7 +159,7 @@ export function managedStatus(
     throw Error("INVALID_LEASE");
   // A Pages project is a transport identity, never a shareable origin.
   // Derive the link only from the local pairing and the checked publication.
-  let url;
+  let url, entryExpires;
   if (
     binding?.previewDomain === "pages.dev" ||
     pub.host.endsWith(".pages.dev")
@@ -168,13 +168,20 @@ export function managedStatus(
       healthy === true &&
       ack.routed === false &&
       ack.entryReady === true &&
+      Number.isSafeInteger(ack.entryExpires) &&
+      ack.entryExpires <= pub.expires &&
+      ack.entryExpires * 1000 > now &&
       binding?.previewDomain === "pages.dev" &&
       validEntry(binding) &&
       z.uuidv4().safeParse(pub.id).success &&
       pub.host === pub.id + ".pages.dev" &&
       domain.safeParse(pub.host).success
-    )
+    ) {
       url = "https://" + binding.entryDomain + "/p/" + pub.id;
+      entryExpires = new Date(
+        Math.min(expires, ack.entryExpires * 1000),
+      ).toISOString();
+    }
   } else if (healthy === true && ack.routed === true)
     url = "https://" + pub.host;
   return {
@@ -183,6 +190,7 @@ export function managedStatus(
     managed: true,
     state: url ? "published" : "unrouted",
     ...(url ? { url } : {}),
+    ...(entryExpires ? { entryExpires } : {}),
     expires: new Date(expires).toISOString(),
     remoteHealth: "unverified",
   };
@@ -198,6 +206,16 @@ export function leaseResult(status, op, redeemAfter, now = Date.now()) {
       error: "MANAGED_429",
       retryAt: new Date(redeemAfter).toISOString(),
     };
+  }
+  // The branded assignment can expire between heartbeats. Retain the lease
+  // for inspection and cleanup while withdrawing every cached share surface.
+  if (
+    status.entryExpires !== undefined &&
+    !(Date.parse(status.entryExpires) > now)
+  ) {
+    if (op !== "get") return { error: "UNROUTED" };
+    const { url, entryExpires, ...rest } = status;
+    return { ...rest, state: "unrouted" };
   }
   if (!status.url && op !== "get") return { error: "UNROUTED" };
   return status;

@@ -494,6 +494,7 @@ test("Pages publication only exposes a pinned branded entry on a current authori
     expires: 200,
     routed: false,
     entryReady: true,
+    entryExpires: 112,
     entryDomain: "other.example.com",
     url: pub.url,
   };
@@ -516,12 +517,25 @@ test("Pages publication only exposes a pinned branded entry on a current authori
   const active = state();
   assert.equal(active.state, "published");
   assert.equal(active.url, "https://review.example.net/p/" + id);
+  assert.equal(active.entryExpires, new Date(112000).toISOString());
+  assert.equal(state({ entryExpires: 200 }).entryExpires, active.expires);
   assert.equal(active.remoteHealth, "unverified");
   for (const op of ["get", "publish", "share", "update"]) {
-    assert.equal(leaseResult(active, op, 0).url, active.url);
+    assert.equal(leaseResult(active, op, 0, 111999).url, active.url);
+    const stale = leaseResult(active, op, 0, 112000);
+    assert.equal("url" in stale, false);
+    if (op === "get") {
+      assert.equal(stale.state, "unrouted");
+      assert.equal(stale.expires, active.expires);
+    } else assert.deepEqual(stale, { error: "UNROUTED" });
     assert.equal(leaseResult(active, op, 110000, 100000).url, undefined);
   }
   for (const result of [
+    state({ entryExpires: undefined }),
+    state({ entryExpires: "112" }),
+    state({ entryExpires: 112.5 }),
+    state({ entryExpires: 100 }),
+    state({ entryExpires: 201 }),
     state({ entryReady: false }),
     state({ entryReady: undefined }),
     state({ entryReady: "true" }),
