@@ -331,19 +331,23 @@ test("suspended review follows durable withdrawal across named CLI and MCP calls
     }),
     { mode: 0o600 },
   );
-  const child = spawn(process.execPath, [cli, "serve", file], { env });
-  t.after(async () => {
-    if (child.exitCode === null && !child.signalCode) {
-      const done = once(child, "exit");
-      child.kill();
-      await done;
-    }
-  });
-  const ready = await Promise.race([
-    once(child.stdout, "data"),
-    once(child, "exit"),
-  ]);
-  assert.match(String(ready[0]), /ready/);
+  async function startFixture() {
+    const child = spawn(process.execPath, [cli, "serve", file], { env });
+    t.after(async () => {
+      if (child.exitCode === null && !child.signalCode) {
+        const done = once(child, "exit");
+        child.kill();
+        await done;
+      }
+    });
+    const ready = await Promise.race([
+      once(child.stdout, "data"),
+      once(child, "exit"),
+    ]);
+    assert.match(String(ready[0]), /ready/);
+    return child;
+  }
+  const firstChild = await startFixture();
   const run = async (...args) =>
     JSON.parse(
       (await promisify(execFile)(process.execPath, [cli, ...args], { env }))
@@ -401,12 +405,62 @@ test("suspended review follows durable withdrawal across named CLI and MCP calls
     assert.deepEqual(await tool("list"), { services: [expected] });
   }
   await check("pending", "pending");
+  const exited = once(firstChild, "exit");
+  assert.equal(firstChild.kill("SIGKILL"), true);
+  await exited;
+  const secondChild = await startFixture();
+  await check("pending", "pending");
   journal.confirmWithdrawal(key, 45);
   await check("verified", "released");
+  const bound = { root, name, host, aud: "e".repeat(64) };
+  assert.deepEqual(journal.retiredReview(bound), { id, generation });
+  for (const change of [
+    { root: sandbox },
+    { name: "other" },
+    { host: "other.example.test" },
+    { revision: "d".repeat(40) },
+  ])
+    assert.deepEqual(journal.retiredReview({ ...bound, ...change }), {});
+  assert.equal(
+    journal.retiredReview({ ...bound, aud: "7".repeat(64) }),
+    undefined,
+  );
   for (const op of ["publish", "update", "share", "check"])
     assert.deepEqual(await tool(op, { name }), {
       error: "REVIEW_SUSPENDED",
     });
+  // Compact only the disposable journal. A retired audience stays
+  // suspended, and cannot report a receipt that is no longer retained.
+  const now = Date.now;
+  try {
+    Date.now = () => now() + 86401000;
+    journal.allocate(
+      { root, name: "prune-trigger" },
+      "local",
+      Date.now() + 10000,
+    );
+  } finally {
+    Date.now = now;
+  }
+  const unavailable = { name, state: "suspended", error: "NOT_AUTHORIZED" };
+  async function pruned() {
+    await assert.rejects(run("get", name), (error) => {
+      assert.equal(error.code, 1);
+      assert.deepEqual(JSON.parse(error.stdout), unavailable);
+      return true;
+    });
+    assert.deepEqual(await tool("get", { name }), unavailable);
+    assert.deepEqual(await tool("list"), { services: [unavailable] });
+    assert.deepEqual(await tool("publish", { name }), {
+      error: "REVIEW_SUSPENDED",
+    });
+  }
+  await pruned();
+  const done = once(secondChild, "exit");
+  assert.equal(secondChild.kill("SIGTERM"), true);
+  await done;
+  await startFixture();
+  await pruned();
   assert.ok(app.listening);
 });
 
