@@ -109,9 +109,19 @@ function commentCount(header, prior) {
   return n;
 }
 
-function commentLinks(header, page) {
+function commentLinks(header, page, c) {
   const links = new Map();
   if (header === null) return links;
+  // GitLab echoes the route parameters and default activity filter in Link.
+  // Accept only the requested project, MR and complete, stable notes order.
+  const expected = new Map([["per_page", "100"]]);
+  if (c.provider === "gitlab") {
+    expected.set("id", String(c.projectId));
+    expected.set("noteable_id", String(c.number));
+    expected.set("activity_filter", "all_notes");
+    expected.set("order_by", "created_at");
+    expected.set("sort", "asc");
+  }
   // Both list endpoints use numbered pages. Accept only their pagination
   // relations. Extract page numbers, never a destination for credentials.
   for (const part of header.split(",")) {
@@ -129,10 +139,11 @@ function commentLinks(header, page) {
         Number.isSafeInteger(number) &&
         number > 0 &&
         values[0] === String(number) &&
-        [...query.keys()].every((key) =>
-          ["page", "per_page", "order_by", "sort"].includes(key),
+        [...query].every(
+          ([key, value]) =>
+            key === "page" ||
+            (expected.get(key) === value && query.getAll(key).length === 1),
         ) &&
-        (!query.has("per_page") || query.getAll("per_page").join() === "100") &&
         ((rel === "next" && number === page + 1) ||
           (rel === "prev" && number === page - 1) ||
           (rel === "first" && number === 1) ||
@@ -226,7 +237,7 @@ export function provider(c, send = fetch) {
       // A partial page cannot prove absence, uniqueness or withdrawal.
       // Always construct the next URL locally. Never forward bot credentials
       // to a URL taken from a pagination header.
-      const links = commentLinks(h.get("link"), page);
+      const links = commentLinks(h.get("link"), page, c);
       const next = h.get("x-next-page");
       total = commentCount(h.get("x-total"), total);
       totalPages = commentCount(h.get("x-total-pages"), totalPages);
