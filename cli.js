@@ -75,7 +75,7 @@ async function prepare(services, requireOnline) {
       const receipt = journal.retiredReview(route.service);
       if (!receipt) return;
       suspended = true;
-      if (receipt.id) recovered = receipt;
+      recovered = receipt;
     };
     route.action = async (op, target) => {
       if (op === "suspend") {
@@ -107,6 +107,9 @@ async function prepare(services, requireOnline) {
         const status = { name, state: "suspended" };
         const current = route.current?.() ?? recovered;
         if (!current) return status;
+        // A retained denial marker without a matching receipt conveys no
+        // cleanup evidence. Match the live journal lookup after compaction.
+        if (!current.id) return { ...status, error: "NOT_AUTHORIZED" };
         // The review helper can confirm withdrawal after this route stops
         // polling. Read only the suspended generation, without a heartbeat.
         try {

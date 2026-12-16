@@ -408,7 +408,7 @@ test("suspended review follows durable withdrawal across named CLI and MCP calls
   const exited = once(firstChild, "exit");
   assert.equal(firstChild.kill("SIGKILL"), true);
   await exited;
-  await startFixture();
+  const secondChild = await startFixture();
   await check("pending", "pending");
   journal.confirmWithdrawal(key, 45);
   await check("verified", "released");
@@ -429,6 +429,38 @@ test("suspended review follows durable withdrawal across named CLI and MCP calls
     assert.deepEqual(await tool(op, { name }), {
       error: "REVIEW_SUSPENDED",
     });
+  // Compact only the disposable journal. A retired audience stays
+  // suspended, and cannot report a receipt that is no longer retained.
+  const now = Date.now;
+  try {
+    Date.now = () => now() + 86401000;
+    journal.allocate(
+      { root, name: "prune-trigger" },
+      "local",
+      Date.now() + 10000,
+    );
+  } finally {
+    Date.now = now;
+  }
+  const unavailable = { name, state: "suspended", error: "NOT_AUTHORIZED" };
+  async function pruned() {
+    await assert.rejects(run("get", name), (error) => {
+      assert.equal(error.code, 1);
+      assert.deepEqual(JSON.parse(error.stdout), unavailable);
+      return true;
+    });
+    assert.deepEqual(await tool("get", { name }), unavailable);
+    assert.deepEqual(await tool("list"), { services: [unavailable] });
+    assert.deepEqual(await tool("publish", { name }), {
+      error: "REVIEW_SUSPENDED",
+    });
+  }
+  await pruned();
+  const done = once(secondChild, "exit");
+  assert.equal(secondChild.kill("SIGTERM"), true);
+  await done;
+  await startFixture();
+  await pruned();
   assert.ok(app.listening);
 });
 
