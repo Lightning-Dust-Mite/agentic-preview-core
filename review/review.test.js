@@ -66,7 +66,17 @@ for (const platform of ["github", "gitlab"]) {
     const body = Buffer.from(
       JSON.stringify(
         gh
-          ? { repository: project, pull_request: { number } }
+          ? {
+              action: "synchronize",
+              number,
+              installation: { id: 7 },
+              repository: project,
+              pull_request: {
+                number,
+                base: { repo: project },
+                head: { repo: project },
+              },
+            }
           : {
               project,
               object_kind: "merge_request",
@@ -92,7 +102,7 @@ for (const platform of ["github", "gitlab"]) {
               .update(body)
               .digest("base64"),
         };
-    const binding = { ...config, secret };
+    const binding = { ...config, secret, installationId: 7 };
     const digest = verifyDelivery(binding, headers, body, now);
     assert.equal(digest.length, 64);
     assert.throws(

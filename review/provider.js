@@ -36,12 +36,22 @@ function equal(a, b) {
   return x.length === y.length && timingSafeEqual(x, y);
 }
 
+function requireInstallation(c) {
+  requireRule(
+    Number.isSafeInteger(c.installationId) && c.installationId > 0,
+    "INSTALLATION_REQUIRED",
+  );
+}
+
 export function signingKey(c) {
   requireRule(
     typeof c.secret === "string" && c.secret.length >= 32,
     "NO_SIGNING_SECRET",
   );
-  if (c.provider === "github") return c.secret;
+  if (c.provider === "github") {
+    requireInstallation(c);
+    return c.secret;
+  }
   requireRule(/^whsec_[A-Za-z0-9+/]+=*$/.test(c.secret), "NO_SIGNING_SECRET");
   const key = Buffer.from(c.secret.slice(6), "base64");
   requireRule(key.length >= 24, "NO_SIGNING_SECRET");
@@ -83,6 +93,13 @@ export function verifyDelivery(c, headers, body, now = Date.now()) {
   requireRule(
     gh
       ? headers["x-github-event"] === "pull_request" &&
+          event.installation?.id === c.installationId &&
+          ["opened", "reopened", "synchronize", "closed"].includes(
+            event.action,
+          ) &&
+          event.number === c.number &&
+          event.pull_request?.base?.repo?.id === c.projectId &&
+          event.pull_request?.head?.repo?.id === c.projectId &&
           event.repository?.id === c.projectId &&
           event.repository.full_name === c.repo &&
           event.pull_request?.number === c.number
@@ -155,6 +172,52 @@ function commentLinks(header, page, c) {
   return links;
 }
 
+// Construct once per owner config. Each new reconciliation, including a
+// poll, rechecks this token's scope after webhook admission and deduplication.
+// Only the trusted issuer can attest the token's installation and permissions.
+export function reviewJob(c, send = fetch) {
+  const api = provider(c, send);
+  if (c.provider !== "github") return async () => api;
+  requireInstallation(c);
+  return async () => {
+    const response = await send(
+      "https://api.github.com/installation/repositories?per_page=2",
+      {
+        method: "GET",
+        headers: githubHeaders(c),
+        redirect: "error",
+        signal: AbortSignal.timeout(10000),
+      },
+    );
+    if (
+      response.status !== 200 ||
+      response.headers.has("link") ||
+      response.headers.has("content-range")
+    ) {
+      await response.body?.cancel();
+      throw Error("INSTALLATION_UNVERIFIED");
+    }
+    const scope = await response.json();
+    requireRule(
+      scope?.total_count === 1 &&
+        Array.isArray(scope.repositories) &&
+        scope.repositories.length === 1 &&
+        scope.repositories[0]?.id === c.projectId &&
+        scope.repositories[0].full_name === c.repo,
+      "INSTALLATION_UNVERIFIED",
+    );
+    return api;
+  };
+}
+
+function githubHeaders(c) {
+  return {
+    Authorization: "Bearer " + c.token,
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2026-03-10",
+  };
+}
+
 export function provider(c, send = fetch) {
   validateBinding(c);
   const gh = c.provider === "github";
@@ -174,13 +237,7 @@ export function provider(c, send = fetch) {
       signal: AbortSignal.timeout(10000),
       headers: {
         "Content-Type": "application/json",
-        ...(gh
-          ? {
-              Authorization: "Bearer " + c.token,
-              Accept: "application/vnd.github+json",
-              "X-GitHub-Api-Version": "2026-03-10",
-            }
-          : { "PRIVATE-TOKEN": c.token }),
+        ...(gh ? githubHeaders(c) : { "PRIVATE-TOKEN": c.token }),
       },
       body: body === undefined ? undefined : JSON.stringify({ body }),
     });

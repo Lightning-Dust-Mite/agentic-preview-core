@@ -21,8 +21,13 @@ Create a private JSON file directly under `~/.preview-local` with mode 0600. Kee
 | id, generation | Copy both UUIDs from the published service’s `lifecycle` object in `preview get NAME`. Never reuse a previous generation. |
 | head | Full 40-character lowercase SHA from the trusted provider. For a snapshot this must equal the published revision. |
 | botId | Numeric author ID for the dedicated bot |
+| installationId | GitHub only. Positive numeric ID of the GitHub App installation, distinct from the App ID and the bot's author ID |
 | token | Short-lived GitHub App installation token for this repository with pull request read/write, or restricted GitLab project token with API and note permissions |
 | secret | Required only for hooks. Use a high-entropy GitHub secret of at least 32 characters or a GitLab signing token beginning with whsec_ |
+
+For GitHub, configure a dedicated [GitHub App installation](https://docs.github.com/en/apps/using-github-apps/installing-your-own-github-app) for the selected repository only. Grant Pull requests read and write plus automatic Metadata read. Subscribe to pull request events. Keep the App private key with a separate trusted issuer. Have the issuer verify the installation, repository selection, permissions and bot identity when minting each short-lived token. The job checks the [token's visible repositories](https://docs.github.com/en/rest/apps/installations#list-repositories-accessible-to-the-app-installation) before each new reconciliation. Exactly one matching repository must appear on a complete page. That read cannot establish the identity of the issuer or the absence of excess permissions.
+
+Upgrade older GitHub configurations by adding the trusted installation ID and replacing any owner credential with the installation token. Keep existing publication IDs and journals. A missing ID returns `INSTALLATION_REQUIRED`. Resolve `INSTALLATION_UNVERIFIED` by checking expiry, repository scope and provider availability. Keep the preview suspended if scope cannot be verified.
 
 After publishing, run the following in the owner terminal. The first command binds this exact publication and can write a bot comment. The second synchronizes the bound generation and can suspend its route. A webhook cannot create a binding. An older configuration without the three publication fields fails closed with `PUBLICATION_REQUIRED`.
 
@@ -46,6 +51,8 @@ node "$HOME/.local/share/preview/review/sync.js" "$HOME/.preview-local/review.js
 The process prints a JSON object with a temporary `url` on `127.0.0.1`. Configure the local job to POST to that exact URL. Leave the device firewall closed. Never publish this listener as a preview or expose it through an unrestricted tunnel. The receiver supplies no external delivery service.
 
 Forward the original signed body unchanged with `Content-Type: application/json`, its byte count in `Content-Length`, and the local URL's exact host and port in `Host`. Send only the necessary event and authentication headers once each. GitHub needs `X-GitHub-Event` and `X-Hub-Signature-256`. GitLab needs `webhook-id`, `webhook-timestamp` and `webhook-signature`. The limit is 1 MiB of body, 16 KiB of HTTP headers and ten seconds for upload. Browser origins, compression and chunked requests are rejected.
+
+GitHub requires a signed App payload for the configured installation, repository, same-project head and base, and PR number. Forward only `opened`, `reopened`, `synchronize` and `closed` actions. A plain repository webhook lacks the installation ID and fails closed. Keep the publicly reachable HTTPS endpoint on a trusted dedicated forwarder. Verify the signature before forwarding, preserve original bytes and use a separate authenticated private connection to the listener. Never accept a destination, command or credentials from the event. Handle ping separately at the forwarder. Follow [GitHub's delivery guidance](https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks) for missed deliveries and the ten-second response deadline. Check authoritative state if delivery times out.
 
 A 204 acknowledges a reconciled event or an already committed delivery. Local cleanup may still be pending. A 4xx indicates a rejected request. Retry 503 responses with backoff and run a trusted one-shot sync after missed or expired deliveries. Only one reconciliation runs at a time. Stop with Ctrl-C. Restart after credential rotation and update the local job with the new URL. Keep the SQLite journal intact for replay protection.
 
