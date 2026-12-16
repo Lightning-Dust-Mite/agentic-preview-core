@@ -1,0 +1,105 @@
+import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
+import assert from "node:assert/strict";
+import test from "node:test";
+import { deviceApi } from "./device.js";
+import { validate } from "./provider/pair.js";
+const management = "beta.example.com";
+const device = randomUUID();
+const serviceAuth = {
+  management,
+  device,
+  clientId: randomBytes(16).toString("hex") + ".access",
+  clientSecret: randomBytes(32).toString("hex"),
+};
+const cfg = {
+  management,
+  device,
+  previewDomain: "pages.dev",
+  entryDomain: "test.example.net",
+  token: randomBytes(32).toString("base64url"),
+  publicKey: "test",
+  generation: "process",
+  tunnel: { binary: "/usr/bin/cloudflared", sha256: "a".repeat(64) },
+  service: {
+    name: "app",
+    branch: "main",
+    pid: 42,
+    root: "/test",
+    port: 8080,
+    seconds: 30,
+  },
+};
+test("Service Auth stays pinned to a single paired Pages device and cannot enter through pairing", () => {
+  for (const changes of [
+    { management: "elsewhere.example.com" },
+    { device: randomUUID() },
+    { tunnel: undefined },
+    { generation: undefined },
+    { previewDomain: "test.example.net", entryDomain: undefined },
+    { entryDomain: "share.example.com" },
+    { serviceAuth: { ...serviceAuth, clientSecret: "invalid" } },
+    { serviceAuth: { ...serviceAuth, clientId: "invalid" } },
+    { serviceAuth: { ...serviceAuth, rogue: true } },
+  ])
+    assert.throws(() => deviceApi({ ...cfg, serviceAuth, ...changes }));
+  const { publicKey } = generateKeyPairSync("ec", {
+    namedCurve: "prime256v1",
+    publicKeyEncoding: { type: "spki", format: "pem" },
+  });
+  const pairing = {
+    management,
+    device,
+    previewDomain: cfg.previewDomain,
+    entryDomain: cfg.entryDomain,
+    token: cfg.token,
+    publicKey,
+  };
+  assert.deepEqual(validate(JSON.stringify(pairing), management), pairing);
+  assert.throws(() =>
+    validate(JSON.stringify({ ...pairing, serviceAuth }), management),
+  );
+});
+test("Only the fixed device calls can send the bound Service Auth pair alongside the bearer", async (t) => {
+  const sent = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    sent.push({ url, ...init });
+    return Response.json({ ok: true });
+  });
+  const signal = new AbortController().signal;
+  await deviceApi(cfg, signal)("publish", {});
+  assert.deepEqual(sent.pop().headers, {
+    "content-type": "application/json",
+    authorization: "Bearer " + cfg.token,
+  });
+  const api = deviceApi({ ...cfg, serviceAuth }, signal);
+  for (const action of [
+    "rotate",
+    "../owner/pair",
+    "publish?",
+    "https://example.org",
+    "tunnel/",
+  ])
+    await assert.rejects(api(action, {}), /CONTROL_DENIED/);
+  assert.equal(sent.length, 0);
+  for (const action of [
+    "publish",
+    "heartbeat",
+    "redeem",
+    "stop",
+    "detached",
+    "tunnel",
+  ]) {
+    assert.deepEqual(await api(action, { test: 1 }), { ok: true });
+    const req = sent.pop();
+    assert.equal(req.url, "https://" + management + "/api/device/" + action);
+    assert.equal(req.method, "POST");
+    assert.equal(req.redirect, "error");
+    assert.equal(req.body, '{"test":1}');
+    assert.deepEqual(req.headers, {
+      "content-type": "application/json",
+      authorization: "Bearer " + cfg.token,
+      "cf-access-client-id": serviceAuth.clientId,
+      "cf-access-client-secret": serviceAuth.clientSecret,
+    });
+  }
+});
