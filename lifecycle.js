@@ -270,7 +270,31 @@ export function retiredReview(service) {
   });
 }
 
-export function allocate(s, exposure, expires, device = null) {
+// Separate from the public lifecycle value. Older readers can still open
+// the v1 journal and never receive a lease or its recovery digest.
+function proof(db, record) {
+  if (
+    !db
+      ?.prepare(
+        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='publications'",
+      )
+      .get()
+  )
+    return;
+  return db
+    .prepare(
+      "SELECT lease_hash,closed FROM publications WHERE id=? AND generation=?",
+    )
+    .get(record.id, record.generation);
+}
+function forgetProof(db, record) {
+  if (proof(db, record))
+    db.prepare("DELETE FROM publications WHERE id=? AND generation=?").run(
+      record.id,
+      record.generation,
+    );
+}
+export function allocate(s, exposure, expires, device = null, lease) {
   const root = realpathSync(s.root);
   return transaction(true, (db) => {
     if ((realpathSync(directory) + sep).startsWith(root + sep))
@@ -357,6 +381,22 @@ export function allocate(s, exposure, expires, device = null) {
       record.id,
       JSON.stringify(data),
     );
+    if (lease !== undefined) {
+      if (
+        !managed ||
+        !device ||
+        z.uuidv4().parse(lease) !== lease.toLowerCase()
+      )
+        fail("NOT_AUTHORIZED");
+      db.exec(
+        "CREATE TABLE IF NOT EXISTS publications(id TEXT PRIMARY KEY, generation TEXT NOT NULL, lease_hash TEXT UNIQUE NOT NULL, closed INTEGER NOT NULL CHECK(closed IN(0,1))) STRICT",
+      );
+      db.prepare("INSERT INTO publications VALUES(?,?,?,0)").run(
+        record.id,
+        record.generation,
+        createHash("sha256").update(lease).digest("hex"),
+      );
+    }
     return record;
   });
 }
@@ -571,10 +611,14 @@ export const confirmWithdrawal = (c, comment) => review(c, "withdraw", comment);
 // identity only once and only with a complete authenticated lease response.
 export const deviceScope = ({ management, device }) => hash(management, device);
 function managedReceipt(target, value) {
+  const r = managedRecord(value);
+  if (r.id !== target.id || r.generation !== target.generation)
+    fail("STALE_GENERATION");
+  return r;
+}
+function managedRecord(value) {
   const r = lifecycle.parse(value);
   if (
-    r.id !== target.id ||
-    r.generation !== target.generation ||
     r.exposure !== "managed" ||
     r.purpose !== "live-review" ||
     r.binding !== null
@@ -600,6 +644,7 @@ export function attachManaged(reservation, publication) {
     )
       fail("STALE_GENERATION");
     item.record = record;
+    forgetProof(db, reservation);
     item.managedState = "attached";
     return save(db, item, reservation.id);
   });
@@ -611,6 +656,10 @@ export function detachManaged(target, confirmed) {
     const item = exact(db, target.id, target.generation);
     if (!item.device || !item.managedState) fail("NOT_AUTHORIZED");
     item.record = intent(item.record, "stopped");
+    if (confirmed && item.managedState === "allocating" && proof(db, target))
+      db.prepare(
+        "UPDATE publications SET closed=1 WHERE id=? AND generation=?",
+      ).run(target.id, target.generation);
     if (confirmed && item.managedState === "attached")
       item.managedState = "detached";
     else {
@@ -663,6 +712,15 @@ export function managedRetries(device) {
       )
         return [];
       if (item.managedState === "detached") return [{ record, detached: true }];
+      const lost = item.managedState === "unknown" && proof(db, record);
+      if (lost)
+        return [
+          {
+            record,
+            detached: lost.closed === 1,
+            leaseHash: digest.parse(lost.lease_hash),
+          },
+        ];
       if (
         item.managedState === "unknown" &&
         record.access !== "revoked" &&
@@ -686,8 +744,55 @@ export function managedRetries(device) {
 }
 export function pendingManaged(device) {
   return managedRetries(device)
-    .filter((item) => item.detached)
+    .filter((item) => item.detached && !item.leaseHash)
     .map((item) => item.record);
+}
+// Bind a lost publication once. An authenticated lookup recovers
+// the remote generation. It cannot attest local shutdown.
+export function recoverPublication(target, device, leaseHash, value) {
+  return transaction(true, (db) => {
+    const item = exact(db, target.id, target.generation);
+    const lost = proof(db, item.record);
+    if (
+      !device ||
+      item.device !== device ||
+      item.managedState !== "unknown" ||
+      item.record.desired !== "stopped" ||
+      !lost ||
+      lost.lease_hash !== leaseHash
+    )
+      fail("STALE_GENERATION");
+    const r = managedRecord(value);
+    const active = r.desired === "active";
+    if (
+      (active
+        ? r.access !== "unverified" || r.cleanup !== "active"
+        : r.access !== "revoked" ||
+          !["pending", "action-required"].includes(r.cleanup)) ||
+      !r.resources.some(
+        (ref) =>
+          ref.kind === "device-binding" &&
+          ref.ownership === "exclusive" &&
+          ref.id === r.generation &&
+          ref.outcome === (active ? "active" : "pending"),
+      ) ||
+      !r.resources.some(
+        (ref) =>
+          ref.kind === "route" &&
+          ref.ownership === "exclusive" &&
+          ref.id === r.id,
+      )
+    )
+      fail("STALE_GENERATION");
+    forgetProof(db, item.record);
+    item.record = intent(r, "interrupted");
+    if (lost.closed === 1) item.managedState = "detached";
+    else {
+      item.record.cleanup = "action-required";
+      item.record.nextAction = "inspect";
+    }
+    return save(db, item, target.id);
+  });
 }
 export function managedFeedback(target, value, retryAt = null) {
   return transaction(true, (db) => {

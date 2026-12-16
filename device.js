@@ -68,12 +68,21 @@ export function deviceApi(config, signal) {
     if (
       ![
         "publish",
+        "recover",
         "heartbeat",
         "redeem",
         "stop",
         "detached",
         "tunnel",
       ].includes(action)
+    )
+      throw Error("CONTROL_DENIED");
+    if (
+      action === "recover" &&
+      (!serviceAuth ||
+        typeof data?.leaseHash !== "string" ||
+        !/^[0-9a-f]{64}$/.test(data.leaseHash) ||
+        Object.keys(data).length !== 1)
     )
       throw Error("CONTROL_DENIED");
     const request = await fetch(
@@ -269,24 +278,39 @@ export async function retryDetached(call, device, selected) {
         (r.id === selected.id && r.generation === selected.generation),
     )
     .filter(({ record: r }) => !(Date.parse(r.retryAt) > Date.now()))
-    .sort((a, b) => a.record.observedAt.localeCompare(b.record.observedAt));
+    .sort(({ record: a }, { record: b }) =>
+      (a.retryAt ?? a.observedAt).localeCompare(b.retryAt ?? b.observedAt),
+    );
   if (selected && !pending.length) throw Error("NO_RETRY_AUTHORITY");
-  for (const { record, detached } of pending.slice(0, 4)) {
-    const target = { id: record.id, generation: record.generation };
+  for (const { record, detached, leaseHash } of pending.slice(0, 4)) {
+    let target = { id: record.id, generation: record.generation };
     try {
+      if (leaseHash) {
+        const match = await call("recover", { leaseHash });
+        // Resolve is read-only. Consume our exact outstanding intent before
+        // any mutation, even if a delayed response refers to a new lease.
+        const bound = journal.recoverPublication(
+          target,
+          device,
+          leaseHash,
+          match.lifecycle,
+        );
+        target = { id: bound.id, generation: bound.generation };
+      }
       const stop = await call("stop", target);
       if (stop.stopped !== true || !stop.lifecycle)
         throw Error("STOP_UNCONFIRMED");
-      const state = journal.managedFeedback(record, stop.lifecycle);
+      const state = journal.managedFeedback(target, stop.lifecycle);
       if (detached && state.cleanup !== "verified") {
         const ack = await call("detached", target);
         if (ack.detached !== true || !ack.lifecycle)
           throw Error("STOP_UNCONFIRMED");
-        journal.managedFeedback(record, ack.lifecycle);
+        journal.managedFeedback(target, ack.lifecycle);
       }
+      if (selected) return journal.observe(target);
     } catch (error) {
       journal.managedFeedback(
-        record,
+        target,
         null,
         error.retryAt ?? new Date(Date.now() + 60000).toISOString(),
       );
@@ -306,12 +330,11 @@ export async function retryDevice(id, generation) {
   if (record.cleanup === "verified") return record;
   if (Date.parse(record.retryAt) > Date.now())
     throw Object.assign(Error("MANAGED_429"), { retryAt: record.retryAt });
-  await retryDetached(
+  return retryDetached(
     deviceApi(cfg, new AbortController().signal),
     journal.deviceScope(cfg),
     target,
   );
-  return journal.observe(target);
 }
 export async function managed(path) {
   const cfg = privateJSON(path, settings);
@@ -393,6 +416,7 @@ export async function managed(path) {
       "managed",
       Date.now() + s.seconds * 1000,
       device,
+      cfg.serviceAuth ? lease : undefined,
     );
     pub = await call("publish", {
       lease,
@@ -523,7 +547,11 @@ export async function managed(path) {
     const detached =
       (await closed) && !ipc?.listening && !route?.active() && exited === true;
     try {
-      if (record) record = journal.detachManaged(record, detached && versioned);
+      if (record)
+        record = journal.detachManaged(
+          record,
+          detached && (versioned || !acquired),
+        );
       if (!acquired) return;
       const result = await revoked;
       if (result.error) throw result.error;
