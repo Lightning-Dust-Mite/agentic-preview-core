@@ -506,8 +506,8 @@ test("recover a committed publish with a lost response without storing or replay
   const sent = [];
   const call = async (action, body) => {
     sent.push([action, body]);
-    if (action === "recover")
-      return { stopped: true, lifecycle: receipt(false) };
+    if (action === "recover") return { lifecycle: receipt(false) };
+    if (action === "stop") return { stopped: true, lifecycle: receipt(false) };
     return { detached: true, lifecycle: receipt(true) };
   };
   await retryDetached(call, "a".repeat(64));
@@ -515,13 +515,14 @@ test("recover a committed publish with a lost response without storing or replay
   const updated = await retryDetached(call, device, intent);
   assert.deepEqual(sent, [
     ["recover", { leaseHash }],
+    ["stop", target],
     ["detached", target],
   ]);
   assert.equal(updated.id, target.id);
   assert.equal(j.observe(target).cleanup, "verified");
   assert.throws(() => j.observe(intent), /NOT_AUTHORIZED/);
   await retryDetached(call, device);
-  assert.equal(sent.length, 2);
+  assert.equal(sent.length, 3);
 });
 
 test("unresolved publish after abrupt death can revoke but never confirm detachment", async () => {
@@ -538,6 +539,10 @@ test("unresolved publish after abrupt death can revoke but never confirm detachm
   j.recoverManaged(s, device);
   let calls = 0;
   const call = async (action, body) => {
+    if (action === "stop") {
+      assert.deepEqual(body, target);
+      return { stopped: true, lifecycle: receipt(false) };
+    }
     assert.equal(action, "recover");
     assert.deepEqual(Object.keys(body), ["leaseHash"]);
     if (++calls === 1) throw Error("CONTROL_DENIED");
@@ -584,4 +589,83 @@ test("binding an unanswered publication is transactional and fenced to a single 
   assert.equal(j.observe(live).desired, "active");
   assert.equal(j.observe(second).access, "unknown");
   assert.equal(j.managedRetries(device)[0].leaseHash, leaseHash);
+});
+
+test("older unmatched intents cannot indefinitely starve a later revocation", async (t) => {
+  const { retryDetached } = await import("./device.js");
+  const { device, receipt, pub, target } = managedFixture();
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const add = () => {
+    now += 100;
+    const intent = j.allocate(
+      { name: "workshop", root },
+      "managed",
+      now + 90000,
+      device,
+      randomUUID(),
+    );
+    j.detachManaged(intent, true);
+    return intent;
+  };
+  for (let i = 0; i < 4; i++) add();
+  const last = add();
+  const proof = j
+    .managedRetries(device)
+    .find((r) => r.record.id === last.id).leaseHash;
+  const call = async (action, body) => {
+    if (action === "recover") {
+      if (body.leaseHash !== proof) throw Error("CONTROL_DENIED");
+      return { lifecycle: pub.lifecycle };
+    }
+    assert.deepEqual(body, target);
+    return action === "stop"
+      ? { stopped: true, lifecycle: receipt(false) }
+      : { detached: true, lifecycle: receipt(true) };
+  };
+  await retryDetached(call, device);
+  assert.equal(j.observe(last).access, "unknown");
+  now += 61000;
+  await retryDetached(call, device);
+  assert.equal(j.observe(target).cleanup, "verified");
+});
+
+test("a delayed duplicate lookup cannot replace a recovered target", async () => {
+  const { retryDetached } = await import("./device.js");
+  const { device, receipt, pub, target } = managedFixture();
+  const intent = j.allocate(
+    { name: "workshop", root },
+    "managed",
+    Date.now() + 90000,
+    device,
+    randomUUID(),
+  );
+  j.detachManaged(intent, true);
+  const response = Promise.withResolvers();
+  const delayed = retryDetached(
+    async (action) => {
+      assert.equal(action, "recover");
+      return response.promise;
+    },
+    device,
+    intent,
+  );
+  const calls = [];
+  await retryDetached(
+    async (action, body) => {
+      calls.push(action);
+      if (action === "recover") return { lifecycle: pub.lifecycle };
+      assert.deepEqual(body, target);
+      return action === "stop"
+        ? { stopped: true, lifecycle: receipt(false) }
+        : { detached: true, lifecycle: receipt(true) };
+    },
+    device,
+    intent,
+  );
+  const replacement = managedFixture();
+  response.resolve({ lifecycle: replacement.pub.lifecycle });
+  await assert.rejects(delayed, /NOT_AUTHORIZED|STALE_GENERATION/);
+  assert.deepEqual(calls, ["recover", "stop", "detached"]);
+  assert.equal(j.observe(target).cleanup, "verified");
 });

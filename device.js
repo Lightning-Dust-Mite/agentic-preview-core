@@ -278,20 +278,29 @@ export async function retryDetached(call, device, selected) {
         (r.id === selected.id && r.generation === selected.generation),
     )
     .filter(({ record: r }) => !(Date.parse(r.retryAt) > Date.now()))
-    .sort((a, b) => a.record.observedAt.localeCompare(b.record.observedAt));
+    .sort(({ record: a }, { record: b }) =>
+      (a.retryAt ?? a.observedAt).localeCompare(b.retryAt ?? b.observedAt),
+    );
   if (selected && !pending.length) throw Error("NO_RETRY_AUTHORITY");
   for (const { record, detached, leaseHash } of pending.slice(0, 4)) {
     let target = { id: record.id, generation: record.generation };
     try {
-      const stop = leaseHash
-        ? await call("recover", { leaseHash })
-        : await call("stop", target);
+      if (leaseHash) {
+        const match = await call("recover", { leaseHash });
+        // Resolve is read-only. Consume our exact outstanding intent before
+        // any mutation, even if a delayed response refers to a new lease.
+        const bound = journal.recoverPublication(
+          target,
+          device,
+          leaseHash,
+          match.lifecycle,
+        );
+        target = { id: bound.id, generation: bound.generation };
+      }
+      const stop = await call("stop", target);
       if (stop.stopped !== true || !stop.lifecycle)
         throw Error("STOP_UNCONFIRMED");
-      const state = leaseHash
-        ? journal.recoverPublication(target, device, leaseHash, stop.lifecycle)
-        : journal.managedFeedback(record, stop.lifecycle);
-      target = { id: state.id, generation: state.generation };
+      const state = journal.managedFeedback(target, stop.lifecycle);
       if (detached && state.cleanup !== "verified") {
         const ack = await call("detached", target);
         if (ack.detached !== true || !ack.lifecycle)

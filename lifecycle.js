@@ -611,10 +611,14 @@ export const confirmWithdrawal = (c, comment) => review(c, "withdraw", comment);
 // identity only once and only with a complete authenticated lease response.
 export const deviceScope = ({ management, device }) => hash(management, device);
 function managedReceipt(target, value) {
+  const r = managedRecord(value);
+  if (r.id !== target.id || r.generation !== target.generation)
+    fail("STALE_GENERATION");
+  return r;
+}
+function managedRecord(value) {
   const r = lifecycle.parse(value);
   if (
-    r.id !== target.id ||
-    r.generation !== target.generation ||
     r.exposure !== "managed" ||
     r.purpose !== "live-review" ||
     r.binding !== null
@@ -743,7 +747,7 @@ export function pendingManaged(device) {
     .filter((item) => item.detached && !item.leaseHash)
     .map((item) => item.record);
 }
-// Bind a lost publication once. An authenticated stop reply recovers
+// Bind a lost publication once. An authenticated lookup recovers
 // the remote generation. It cannot attest local shutdown.
 export function recoverPublication(target, device, leaseHash, value) {
   return transaction(true, (db) => {
@@ -758,17 +762,19 @@ export function recoverPublication(target, device, leaseHash, value) {
       lost.lease_hash !== leaseHash
     )
       fail("STALE_GENERATION");
-    const r = managedReceipt(value, value);
+    const r = managedRecord(value);
+    const active = r.desired === "active";
     if (
-      r.desired !== "stopped" ||
-      r.access !== "revoked" ||
-      !["pending", "action-required"].includes(r.cleanup) ||
+      (active
+        ? r.access !== "unverified" || r.cleanup !== "active"
+        : r.access !== "revoked" ||
+          !["pending", "action-required"].includes(r.cleanup)) ||
       !r.resources.some(
         (ref) =>
           ref.kind === "device-binding" &&
           ref.ownership === "exclusive" &&
           ref.id === r.generation &&
-          ref.outcome === "pending",
+          ref.outcome === (active ? "active" : "pending"),
       ) ||
       !r.resources.some(
         (ref) =>
@@ -779,7 +785,7 @@ export function recoverPublication(target, device, leaseHash, value) {
     )
       fail("STALE_GENERATION");
     forgetProof(db, item.record);
-    item.record = r;
+    item.record = intent(r, "interrupted");
     if (lost.closed === 1) item.managedState = "detached";
     else {
       item.record.cleanup = "action-required";
