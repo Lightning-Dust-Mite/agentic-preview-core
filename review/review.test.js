@@ -379,3 +379,207 @@ for (const name of ["github", "gitlab"])
       assert.equal(own.body, marker + "\nmanual edit");
     },
   );
+
+for (const name of ["github", "gitlab"]) {
+  const gh = name === "github";
+  const note = {
+    id: 71,
+    [gh ? "user" : "author"]: { id: botId },
+    body: "<!-- preview:" + name + ":37:2 -->\nwithdrawn\n<!-- /preview -->",
+  };
+  const next = gh
+    ? { link: '<https://untrusted.example.test/notes?page=2>; rel="next"' }
+    : { "x-next-page": "2" };
+  test(
+    name +
+      " scans short comment pages before confirming absence or creating a note",
+    async () => {
+      for (const withdraw of [true, false]) {
+        const pages = [];
+        const api = provider({ ...c, provider: name }, async (url, options) => {
+          const u = new URL(url);
+          assert.equal(
+            u.origin,
+            gh ? "https://api.github.com" : "https://gitlab.com",
+          );
+          assert.equal(options.method, "GET");
+          pages.push(u.searchParams.get("page"));
+          return pages.length === 1
+            ? Response.json([], {
+                headers: gh || withdraw ? next : { "x-total-pages": "2" },
+              })
+            : Response.json([note]);
+        });
+        let remembered;
+        const id = await api.upsert("withdrawn", () => {}, withdraw, {
+          create: !withdraw,
+          remember: (value) => {
+            remembered = value;
+          },
+          start: () => assert.fail("duplicate note"),
+        });
+        assert.equal(id, note.id);
+        assert.equal(remembered, note.id);
+        assert.deepEqual(pages, ["1", "2"]);
+      }
+    },
+  );
+
+  test(
+    name + " rejects incomplete withdrawal reads and ambiguous bot notes",
+    async () => {
+      for (const reason of ["partial", "duplicate", "limit"]) {
+        let calls = 0;
+        const api = provider({ ...c, provider: name }, async (_, options) => {
+          assert.equal(options.method, "GET");
+          calls++;
+          if (reason === "partial")
+            return Response.json([note], { status: 206 });
+          if (reason === "duplicate")
+            return calls === 1
+              ? Response.json([note], { headers: next })
+              : Response.json([{ ...note, id: 72 }]);
+          return Response.json([], {
+            headers: gh
+              ? {
+                  link:
+                    "<https://untrusted.example.test/notes?page=" +
+                    (calls + 1) +
+                    '>; rel="next"',
+                }
+              : { "x-next-page": String(calls + 1) },
+          });
+        });
+        await assert.rejects(
+          api.upsert(
+            "withdrawn",
+            () => {},
+            true,
+            reason === "limit" ? {} : { id: note.id },
+          ),
+          reason === "partial"
+            ? /BAD_COMMENTS/
+            : reason === "duplicate"
+              ? /COMMENT_CONFLICT/
+              : /COMMENT_PAGE_LIMIT/,
+        );
+        assert.equal(
+          calls,
+          reason === "limit" ? 20 : reason === "duplicate" ? 2 : 1,
+        );
+      }
+    },
+  );
+}
+
+for (const name of ["github", "gitlab"]) {
+  const link = (page, rel = "next") =>
+    `<https://untrusted.example.test/notes?page=${page}>; rel="${rel}"`;
+  const item = {
+    id: 10,
+    body: "other",
+    [name === "github" ? "user" : "author"]: { id: 99 },
+  };
+  const first = { "x-next-page": "2", "x-total-pages": "2", "x-total": "2" };
+  test(
+    name +
+      " rejects contradictory pagination before posting or confirming absence",
+    async () => {
+      const cases = [
+        [[[], { "x-page": "1", "x-total-pages": "1", "x-total": "1" }]],
+        [[[item], { "x-total": "0" }]],
+        [[[item], { "x-total": "1.0" }]],
+        [
+          [[item], first],
+          [[], {}],
+        ],
+        [
+          [[item], first],
+          [[item], {}],
+        ],
+        [
+          [[item], first],
+          [[{ ...item, id: 11 }], { "x-total": "3" }],
+        ],
+        [
+          [[item], first],
+          [[{ ...item, id: 11 }], { "x-total-pages": "3" }],
+        ],
+        [[[item], { "x-next-page": "", "x-total-pages": "2" }]],
+        [[[item], { "x-next-page": "2", "x-total-pages": "1" }]],
+        [
+          [[], { link: link(3) }],
+          [[], {}],
+        ],
+        [
+          [[], { link: link(2) }],
+          [[], {}],
+        ],
+        [[[], { "x-next-page": "3" }]],
+        [[[], { "x-prev-page": "1" }]],
+        [[[], { "x-per-page": "1" }]],
+        [[[{}], {}]],
+        [[[item, item], {}]],
+        [[[], { link: link(1) }]],
+        [[[], { link: link("2&page=3") }]],
+        [[[], { link: link("2&cursor=abc") }]],
+        [[[], { link: link(2) + ", " + link(3) }]],
+        [[[], { link: link(2), "x-next-page": "" }]],
+        [[[], { link: link(2) + ", " + link(1, "last") }]],
+        [[[], { link: '<https://example.test/?after=3>; rel="next"' }]],
+        [
+          [[], { link: link(2) }],
+          [[], { link: link(4, "prev") }],
+        ],
+      ];
+      for (const pages of cases) {
+        for (const withdraw of [true, false]) {
+          let gets = 0;
+          const api = provider({ ...c, provider: name }, async (_, options) => {
+            assert.equal(options.method, "GET");
+            const [items, headers] = pages[gets++] ?? [[], {}];
+            return Response.json(items, { headers });
+          });
+          await assert.rejects(
+            api.upsert("withdrawn", () => {}, withdraw, {
+              create: !withdraw,
+              start: () => assert.fail("post"),
+            }),
+            /BAD_COMMENTS/,
+          );
+        }
+      }
+    },
+  );
+  test(
+    name +
+      " accepts distinct rows across consistent pages and uses only configured review URLs",
+    async () => {
+      const reads = [];
+      const api = provider({ ...c, provider: name }, async (url, options) => {
+        const u = new URL(url);
+        assert.equal(
+          u.origin,
+          name === "github" ? "https://api.github.com" : "https://gitlab.com",
+        );
+        assert.equal(options.method, "GET");
+        const page = reads.length + 1;
+        reads.push(u.searchParams.get("page"));
+        return Response.json([{ ...item, id: 10 + page }], {
+          headers: {
+            "x-total": "2",
+            "x-total-pages": "2",
+            "x-page": String(page),
+            "x-next-page": page === 1 ? "2" : "",
+            link:
+              page === 1
+                ? link(2) + ", " + link(2, "last")
+                : link(1, "prev") + ", " + link(1, "first"),
+          },
+        });
+      });
+      assert.equal(await api.upsert("withdrawn", () => {}, true, {}), null);
+      assert.deepEqual(reads, ["1", "2"]);
+    },
+  );
+}
