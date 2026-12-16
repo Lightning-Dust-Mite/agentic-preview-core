@@ -314,7 +314,40 @@ async function mcp() {
 }
 const [op, name, ...rest] = process.argv.slice(2);
 try {
-  if (op === "retry") {
+  if (["--help", "-h", "help"].includes(op) && name === undefined) {
+    out({
+      owner: {
+        selfHostedGuide: "~/.local/share/preview/provider/README.md",
+        setup:
+          "In a trusted owner terminal, follow the Cloudflare guide. Start with a plan, authorize the app and reviewers, then keep the connector running.",
+        start: "preview start",
+        localOnly: "preview local NAME PID",
+        recovery: [
+          "preview owner-history",
+          "preview owner-cleanup ID GENERATION --dry-run",
+        ],
+      },
+      worktree: {
+        scope:
+          "Run from the authorized worktree root. Choose NAME from preview list. Share only with approved reviewers. Use ID and GENERATION from the same preview list --all entry.",
+        live: [
+          "preview list",
+          "preview doctor",
+          "preview publish NAME",
+          "preview get NAME",
+          "preview update NAME",
+          "preview share NAME",
+          "preview stop NAME",
+        ],
+        mcp: "preview mcp",
+        offline: [
+          "preview list --all",
+          "preview inspect ID",
+          "preview cleanup ID GENERATION --dry-run",
+        ],
+      },
+    });
+  } else if (op === "retry") {
     if (!process.stdin.isTTY || !process.stderr.isTTY || rest.length !== 1)
       throw Error("OWNER_REQUIRED");
     out({

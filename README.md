@@ -53,6 +53,8 @@ export PATH="$HOME/.local/bin:$PATH"
 command -v preview
 ```
 
+Run `preview --help` for an offline JSON guide to owner setup, authorized worktree commands, MCP and cleanup.
+
 1. Follow the [Cloudflare setup guide](provider/README.md) through the transport settings. Start with the dry run. The operator controls an isolated domain, Access identity policy, one tunnel for the device and per-service hostnames. Keep private configuration outside all worktrees.
 2. Run `preview start` in the owner terminal to start the connector and verified cloudflared together. Keep it running while you review. The connector accepts IPv4 loopback listeners bound only to 127.0.0.1. The named PID, user, working directory and process start must match. On restart the owner must recheck the application identity and refresh a changed PID. Nothing is published automatically.
 3. From the configured worktree root, run the commands below. Replace `workshop` with the approved name. If `preview list` returns `NO_CONNECTOR_FOR_WORKTREE`, check the connector and the worktree root.
