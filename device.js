@@ -1,3 +1,4 @@
+import { appRequest } from "./app-cookies.js";
 import { createHash, randomUUID } from "node:crypto";
 import { importSPKI, jwtVerify } from "jose";
 import { z } from "zod";
@@ -109,6 +110,27 @@ export async function authorizeDevice(
     !Number.isSafeInteger(p.generation)
   )
     throw Error("GRANT_MISMATCH");
+  if (
+    p.appCookies !== undefined &&
+    (config.previewDomain !== "pages.dev" ||
+      !validEntry(config) ||
+      !z.uuidv4().safeParse(publication.id).success ||
+      p.host !== publication.id + ".pages.dev" ||
+      p.aud !== config.device ||
+      !z.uuidv4().safeParse(p.dispatch?.revision).success ||
+      typeof p.dispatch?.service !== "string" ||
+      !/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(
+        p.dispatch.service,
+      ) ||
+      !Number.isSafeInteger(p.iat) ||
+      !Number.isSafeInteger(p.exp) ||
+      p.exp <= p.iat ||
+      p.generation < 1)
+  )
+    throw Error("GRANT_MISMATCH");
+  const app = appRequest(req, p.appCookies);
+  const budget = p.bytes - bytes - (app?.value?.length ?? 0);
+  if (budget < 0) throw Error("GRANT_MISMATCH");
   const result = await call("redeem", { token, host, method, target });
   if (
     result.id !== publication.id ||
@@ -116,7 +138,7 @@ export async function authorizeDevice(
     Number(result.bytes) !== p.bytes
   )
     throw Error("REDEMPTION_DENIED");
-  return { until: p.exp * 1000, budget: p.bytes - bytes };
+  return { until: p.exp * 1000, budget, ...(app ? { app } : {}) };
 }
 // A local tunnel and an allocation alone cannot confirm route installation.
 // Only the current heartbeat can attest to the route for this lease.
