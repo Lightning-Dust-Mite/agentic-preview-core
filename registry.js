@@ -139,9 +139,34 @@ async function run(file, args) {
   ).stdout.trim();
 }
 // Pin the process generation and its working directory, not just the port.
-async function gitAt(root, timeout, ...args) {
+// Apple's /usr/bin/git resolves a developer tool on every invocation.
+// Only skip the shim for the selected, root-owned Command Line Tools.
+// Never select a Git executable from the service directory or PATH.
+const systemGit = "/usr/bin/git";
+async function selectedGit() {
+  const path = "/Library/Developer/CommandLineTools/usr/bin/git";
+  try {
+    if ((await run("/usr/bin/xcrun", ["--find", "git"])) !== path)
+      return systemGit;
+    let current = "";
+    for (const part of path.slice(1).split("/")) {
+      current += "/" + part;
+      const st = lstatSync(current);
+      if (
+        st.uid !== 0 ||
+        st.mode & 0o022 ||
+        (current === path ? !st.isFile() : !st.isDirectory())
+      )
+        return systemGit;
+    }
+    return path;
+  } catch {
+    return systemGit;
+  }
+}
+async function gitAt(root, timeout, file, ...args) {
   return (
-    await exec("/usr/bin/git", args, {
+    await exec(file, args, {
       cwd: root,
       timeout,
       env: {
@@ -156,21 +181,30 @@ async function gitAt(root, timeout, ...args) {
 }
 export async function currentBranch(root, timeout = 2000) {
   if (
-    (await gitAt(root, timeout, "rev-parse", "--show-toplevel")) !== root ||
+    (await gitAt(root, timeout, systemGit, "rev-parse", "--show-toplevel")) !==
+      root ||
     /[\x00-\x1f\x7f]/.test(root)
   )
     throw Error("WRONG_WORKTREE");
-  const branch = await gitAt(root, timeout, "symbolic-ref", "--short", "HEAD");
+  const branch = await gitAt(
+    root,
+    timeout,
+    systemGit,
+    "symbolic-ref",
+    "--short",
+    "HEAD",
+  );
   if (!/^[A-Za-z0-9_./-]{1,128}$/.test(branch)) throw Error("WRONG_BRANCH");
   return branch;
 }
 // Re-check the existing binding in one Git process on normal checkouts.
 // An unborn branch has no commit to resolve. Preserve the original check.
-async function connectedBranch(root, expected) {
+async function connectedBranch(root, expected, git) {
   try {
     const result = await gitAt(
       root,
       2000,
+      git,
       "rev-parse",
       "--show-toplevel",
       "--symbolic-full-name",
@@ -271,6 +305,10 @@ export async function register(service, journal) {
   // Keep the full listener check at registration, publication and heartbeat.
   const stamp =
     !render && installedHelper() ? (await processStamp(service)).started : null;
+  const git =
+    stamp && service.pairedBranch !== undefined
+      ? await selectedGit()
+      : systemGit;
   const generation = render ? null : await identity(service);
   if (stamp && (await processStamp(service)).started !== stamp)
     throw Error("OWNER_MISMATCH");
@@ -322,7 +360,7 @@ export async function register(service, journal) {
             processStamp(service, ports),
             service.pairedBranch === undefined
               ? undefined
-              : connectedBranch(service.root, service.pairedBranch),
+              : connectedBranch(service.root, service.pairedBranch, git),
           ]);
           if (
             observed.started !== stamp ||
