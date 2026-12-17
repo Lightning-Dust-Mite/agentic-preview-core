@@ -279,3 +279,22 @@ test("only sockets connected before the same route observation may share it", as
   flaky.owned = async () => true;
   assert.equal(await observe(flaky, 2), true);
 });
+
+test("a missing accepted socket denies only its own connected peer", async () => {
+  const check = connectedChecks();
+  let calls = 0;
+  const route = {
+    active: () => true,
+    epoch: () => 7,
+    owned: async (ports) => {
+      calls++;
+      assert.deepEqual(ports, [51001, 51002]);
+      return new Set([51001]);
+    },
+  };
+  assert.deepEqual(
+    await Promise.all([check(route, 7, 51001), check(route, 7, 51002)]),
+    [true, false],
+  );
+  assert.equal(calls, 1);
+});

@@ -51,19 +51,29 @@ const pick = (headers, keys) =>
 // observation. Never reuse an in-flight or completed ownership decision.
 export function connectedChecks() {
   const pending = new WeakMap();
-  return (route, epoch) => {
+  function accepted(result, port) {
+    return result.then(
+      (valid) => valid === true || (valid instanceof Set && valid.has(port)),
+    );
+  }
+  return (route, epoch, localPort) => {
     const waiting = pending.get(route);
-    if (waiting && waiting.epoch === epoch) return waiting.result;
-    const batch = { epoch };
+    if (waiting && waiting.epoch === epoch) {
+      waiting.peers.push(localPort);
+      return accepted(waiting.result, localPort);
+    }
+    const batch = { epoch, peers: [localPort] };
     pending.set(route, batch);
     batch.result = delay(5)
       .then(() => {
         if (pending.get(route) !== batch) return false;
         pending.delete(route);
-        return epoch === route.epoch() && route.active() && route.owned();
+        return (
+          epoch === route.epoch() && route.active() && route.owned(batch.peers)
+        );
       })
       .catch(() => false);
-    return batch.result;
+    return accepted(batch.result, localPort);
   };
 }
 export function gateway(routes, verify, managed) {
@@ -145,7 +155,7 @@ export function gateway(routes, verify, managed) {
       return;
     }
     if (
-      !(await checkConnected(route, epoch)) ||
+      !(await checkConnected(route, epoch, upstream.localPort)) ||
       epoch !== route.epoch() ||
       upstream.destroyed ||
       !route.active() ||

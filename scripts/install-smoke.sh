@@ -12,6 +12,10 @@ node -v
 time ./install.sh
 bin="$HOME/.local/bin/preview"
 test -x "$bin"
+if [[ $(uname -s) = Darwin ]]; then
+  test -x "$HOME/.local/share/preview/darwin-owner"
+  node scripts/darwin-owner.mjs
+fi
 test -s "$HOME/.local/share/preview/LICENSE"
 test -s "$HOME/.local/share/preview/provider/start.js"
 test -s "$HOME/.local/share/preview/skills/private-preview/SKILL.md"

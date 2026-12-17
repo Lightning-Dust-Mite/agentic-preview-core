@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
@@ -13,6 +14,7 @@ import {
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { z } from "zod";
 const exec = promisify(execFile);
@@ -137,29 +139,46 @@ async function run(file, args) {
   ).stdout.trim();
 }
 // Pin the process generation and its working directory, not just the port.
+async function gitAt(root, timeout, ...args) {
+  return (
+    await exec("/usr/bin/git", args, {
+      cwd: root,
+      timeout,
+      env: {
+        PATH: "/usr/bin:/bin",
+        LC_ALL: "C",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_TERMINAL_PROMPT: "0",
+      },
+    })
+  ).stdout.trimEnd();
+}
 export async function currentBranch(root, timeout = 2000) {
-  const git = async (...args) =>
-    (
-      await exec("/usr/bin/git", args, {
-        cwd: root,
-        timeout,
-        env: {
-          PATH: "/usr/bin:/bin",
-          LC_ALL: "C",
-          GIT_CONFIG_GLOBAL: "/dev/null",
-          GIT_CONFIG_NOSYSTEM: "1",
-          GIT_TERMINAL_PROMPT: "0",
-        },
-      })
-    ).stdout.trimEnd();
   if (
-    (await git("rev-parse", "--show-toplevel")) !== root ||
+    (await gitAt(root, timeout, "rev-parse", "--show-toplevel")) !== root ||
     /[\x00-\x1f\x7f]/.test(root)
   )
     throw Error("WRONG_WORKTREE");
-  const branch = await git("symbolic-ref", "--short", "HEAD");
+  const branch = await gitAt(root, timeout, "symbolic-ref", "--short", "HEAD");
   if (!/^[A-Za-z0-9_./-]{1,128}$/.test(branch)) throw Error("WRONG_BRANCH");
   return branch;
+}
+// Re-check the existing binding in one Git process on normal checkouts.
+// An unborn branch has no commit to resolve. Preserve the original check.
+async function connectedBranch(root, expected) {
+  try {
+    const result = await gitAt(
+      root,
+      2000,
+      "rev-parse",
+      "--show-toplevel",
+      "--symbolic-full-name",
+      "HEAD",
+    );
+    return result === root + "\nrefs/heads/" + expected ? expected : null;
+  } catch {}
+  return currentBranch(root);
 }
 async function matchesDirectory(pid, root) {
   if (process.platform === "linux") {
@@ -204,6 +223,41 @@ export async function identity({ root, port, pid, pairedBranch }) {
     throw Error("WRONG_BRANCH");
   return run("ps", ["-p", String(pid), "-o", "lstart="]);
 }
+const helper = fileURLToPath(new URL("./darwin-owner", import.meta.url));
+function installedHelper() {
+  if (
+    process.platform !== "darwin" ||
+    helper !==
+      join(realpathSync(homedir()), ".local/share/preview/darwin-owner")
+  )
+    return false;
+  let file;
+  try {
+    file = lstatSync(helper);
+  } catch (e) {
+    if (e.code === "ENOENT") return false;
+    throw e;
+  }
+  if (!file.isFile() || file.uid !== process.getuid() || file.mode & 0o022)
+    throw Error("UNSAFE_HELPER");
+  return true;
+}
+async function processStamp(s, peers = []) {
+  const stamp = await run(helper, [
+    String(s.pid),
+    String(s.port),
+    realpathSync(s.root),
+    ...peers.map(String),
+  ]);
+  const parsed = /^(\d+\.\d{6}):([01]*)$/.exec(stamp);
+  if (!parsed || parsed[2].length !== peers.length)
+    throw Error("OWNER_MISMATCH");
+  return {
+    started: parsed[1],
+    accepted: new Set(peers.filter((_, i) => parsed[2][i] === "1")),
+  };
+}
+
 export async function register(service, journal) {
   const scope = worktreeScope(service.root);
   function matchesRoot() {
@@ -214,7 +268,12 @@ export async function register(service, journal) {
     }
   }
   const render = service.revision ? await snapshot(service) : null;
+  // Keep the full listener check at registration, publication and heartbeat.
+  const stamp =
+    !render && installedHelper() ? (await processStamp(service)).started : null;
   const generation = render ? null : await identity(service);
+  if (stamp && (await processStamp(service)).started !== stamp)
+    throw Error("OWNER_MISMATCH");
   if (!matchesRoot()) throw Error("WRONG_WORKTREE");
   const connections = new Set();
   let expiry = 0,
@@ -252,8 +311,35 @@ export async function register(service, journal) {
       }
     }
   }
-  async function owned() {
+  async function owned(peers) {
     try {
+      if (stamp && peers?.length) {
+        const ports = peers.filter(
+          (p) => Number.isInteger(p) && p > 0 && p <= 65535,
+        );
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const [observed, branch] = await Promise.all([
+            processStamp(service, ports),
+            service.pairedBranch === undefined
+              ? undefined
+              : connectedBranch(service.root, service.pairedBranch),
+          ]);
+          if (
+            observed.started !== stamp ||
+            branch !== service.pairedBranch ||
+            !matchesRoot()
+          )
+            throw Error("OWNER_MISMATCH");
+          if (attempt || observed.accepted.size === ports.length)
+            return observed.accepted;
+          // The TCP handshake can complete before the app calls accept.
+          // Retry once, then deny only peers with no matching descriptor.
+          await delay(10);
+        }
+      }
+      if (stamp && (await processStamp(service)).started !== stamp)
+        throw Error("OWNER_MISMATCH");
+
       if ((render || generation === (await identity(service))) && matchesRoot())
         return true;
     } catch {}
