@@ -54,6 +54,28 @@ test("static review reads committed blobs, refuses symlinks and only updates act
   };
   writeFileSync(file, "dirty");
   const socket = socketPath(root);
+  // The owner lookup yields even on a pinned route. Finish a full
+  // publish/stop cycle before the previous generation's read resumes.
+  const tracked = await register(service, {
+    allocate: () => ({ generation: crypto.randomUUID(), cleanup: "active" }),
+    requestStop: (r) => ({ ...r, cleanup: "pending" }),
+    released: (r) => ({ ...r, cleanup: "verified" }),
+    observe: (r) => r,
+  });
+  const first = await tracked.action("publish");
+  await tracked.action("stop");
+  const next = tracked.action("publish");
+  queueMicrotask(() => tracked.stop());
+  const previous = tracked.action("get");
+  assert.notEqual(
+    (await next).lifecycle.generation,
+    first.lifecycle.generation,
+  );
+  assert.deepEqual(await previous, { error: "CANCELLED" });
+  const current = await tracked.action("get");
+  assert.equal(current.lifecycle.generation, (await next).lifecycle.generation);
+  assert.equal(current.lifecycle.cleanup, "verified");
+
   const route = await register(service);
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
