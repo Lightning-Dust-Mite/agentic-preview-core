@@ -12,6 +12,8 @@ Use Node 24, npm, Git, `ps` and `lsof` on a disposable developer machine. An ear
 
 Choose **one** installation path below. Each installs locked runtime dependencies under `~/.local/share/preview` and refuses to overwrite an existing installation. Keep the operator’s configuration, binaries and credentials outside the agent sandbox. Code running with your full account permissions can modify them.
 
+If setup stops, check `node -v` and run `command -v` with the missing tool’s name in the same terminal. If either install path already exists, check who owns it before making changes. For a previous PeekFinch installation, follow the [uninstall instructions](#boundaries) before reinstalling. Leave unrelated files and links in place.
+
 ### Verify an evaluation archive
 
 Use a trusted checkout, `shasum` and an authenticated GitHub CLI with attestation support. Choose a successful [candidate run](https://github.com/Lightning-Dust-Mite/agentic-preview-core/actions/workflows/candidate.yml) and independently check the review for its full commit on `main`. Artifacts expire after seven days. From the checkout root, replace `RUN_ID` and `COMMIT_SHA` with the numeric run ID and full 40-character commit ID.
