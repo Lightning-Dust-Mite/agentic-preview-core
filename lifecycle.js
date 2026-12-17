@@ -896,7 +896,23 @@ export function managedFeedback(target, value, retryAt = null) {
           ))
       )
         fail("STALE_GENERATION");
-      item.record = r;
+      // A delayed stop can arrive after a detach or route release in the
+      // same second. Keep the entire newer receipt, never combine partial
+      // releases to infer completion. Still honor the longer retry deadline.
+      const regressed = item.record.resources.some(
+        (old) =>
+          old.ownership === "exclusive" &&
+          old.outcome === "released" &&
+          !r.resources.some(
+            (ref) =>
+              ref.kind === old.kind &&
+              ref.id === old.id &&
+              ref.ownership === old.ownership &&
+              ref.outcome === "released",
+          ),
+      );
+      if (regressed) item.record.retryAt = r.retryAt;
+      else item.record = r;
       if (item.managedState !== "detached") {
         item.record.cleanup = "action-required";
         item.record.nextAction = "inspect";
