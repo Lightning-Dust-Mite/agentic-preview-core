@@ -351,8 +351,7 @@ export function provider(c, send = fetch) {
   }
   async function upsert(message, recheck = () => {}, withdraw = false, proof) {
     const end = "<!-- /preview -->";
-    const start = marker + "\n";
-    let body = start + message + "\n" + end;
+    let body = marker + "\n" + message + "\n" + end;
     const own = await findNote();
     if (proof) {
       // Never replace a removed or edited note with a fresh success receipt.
@@ -372,16 +371,22 @@ export function provider(c, send = fetch) {
     }
     if (own) {
       const before = own.body;
-      const offset = before.indexOf(start);
+      const offset = before.indexOf(marker);
+      const section = before.slice(offset + marker.length);
+      const newline = section.startsWith("\r\n") ? "\r\n" : "\n";
       requireRule(
-        offset >= 0 && offset === before.lastIndexOf(marker),
+        offset >= 0 &&
+          offset === before.lastIndexOf(marker) &&
+          section.startsWith(newline),
         "COMMENT_CONFLICT",
       );
-      const rest = before.slice(offset + start.length);
+      const rest = section.slice(newline.length);
       const finish = rest.indexOf(end);
       let suffix;
       if (finish >= 0) {
         requireRule(finish === rest.lastIndexOf(end), "COMMENT_CONFLICT");
+        // Keep the editor’s line endings without rewriting surrounding prose.
+        if (newline === "\r\n") body = body.replaceAll("\n", newline);
         suffix = rest.slice(finish + end.length);
       } else {
         // Migrate only an exact legacy generated section. An edited or
@@ -390,7 +395,7 @@ export function provider(c, send = fetch) {
           /^(?:Private preview suspended after review closure\.|(?:Preview suspended\. The revision or worktree no longer matches\.|Private preview unavailable\.|(?:Committed static snapshot at [0-9a-f]{40}|Mutable worktree \(local HEAD [0-9a-f]{40}\)\. May include uncommitted changes\. Ineligible for revision approval\.)\n\n\[Private preview\]\(https:\/\/[a-z0-9.-]+\) · Remote health unverified · expires [0-9T:.Z-]+)\n\nReview head [0-9a-f]{40}\. Recheck the head before accepting\. Prior approvals do not transfer\.)/.exec(
             rest,
           );
-        requireRule(legacy, "COMMENT_CONFLICT");
+        requireRule(newline === "\n" && legacy, "COMMENT_CONFLICT");
         suffix = rest.slice(legacy[0].length);
       }
       body = before.slice(0, offset) + body + suffix;

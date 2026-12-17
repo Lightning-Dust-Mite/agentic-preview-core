@@ -379,6 +379,16 @@ for (const name of ["github", "gitlab"])
       assert.ok(own.body.endsWith("\nfollow-up"));
       assert.ok(own.body.includes("closed"));
       assert.ok(!own.body.includes("active"));
+      const saved = own.body;
+      for (const invalid of [
+        marker + "\r\n" + saved,
+        saved.replaceAll("\n", "\r"),
+        marker + "\r\nPrivate preview suspended after review closure.",
+      ]) {
+        own.body = invalid;
+        await assert.rejects(api.upsert("closed"), /COMMENT_CONFLICT/);
+        assert.equal(own.body, invalid);
+      }
       own.body =
         marker +
         "\nPrivate preview suspended after review closure.\nowner note";
