@@ -442,6 +442,7 @@ export async function register(service, journal) {
       if (start !== epoch) return { error: "CANCELLED" };
       if (!service.reviewers.length) return { error: "NOT_AUTHORIZED" };
       if (!active()) {
+        if (op === "update") return { error: "INACTIVE" };
         if (start !== epoch) return { error: "CANCELLED" };
         const deadline = Date.now() + service.seconds * 1000;
         try {
