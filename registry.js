@@ -349,6 +349,7 @@ export async function register(service, journal) {
     }
   }
   async function owned(peers) {
+    const observed = epoch;
     try {
       if (stamp && peers?.length) {
         const ports = peers.filter(
@@ -380,7 +381,8 @@ export async function register(service, journal) {
       if ((render || generation === (await identity(service))) && matchesRoot())
         return true;
     } catch {}
-    stop("offline");
+    // A delayed failure belongs only to the publication it observed.
+    if (observed === epoch) stop("offline");
     return false;
   }
   function refresh() {
@@ -415,6 +417,7 @@ export async function register(service, journal) {
     const ready = await owned();
     refresh();
     if (storageError) return { error: storageError };
+    if (start !== epoch && expiry) return { error: "CANCELLED" };
     if (op === "check") {
       if (
         !ready ||
@@ -450,6 +453,8 @@ export async function register(service, journal) {
         } catch (error) {
           return { error: journal.journalError(error) };
         }
+        // Fence observations started between stop and publication, too.
+        epoch++;
         expiry = deadline;
       }
     }
