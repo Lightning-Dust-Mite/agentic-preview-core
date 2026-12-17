@@ -298,6 +298,10 @@ for (const platform of ["github", "gitlab"])
       assert.equal(scheduled.length, 0);
       assert.ok(second.route.active());
       assert.ok(note.body.includes(head));
+      // Editing the surrounding prose can convert the whole note to CRLF.
+      const prefix = "Owner context\r\n\r\n";
+      const suffix = "\r\n\r\nKeep this feedback.";
+      note.body = prefix + note.body.replaceAll("\n", "\r\n") + suffix;
       rmSync(root, { recursive: true });
       const pending = await second.sync();
       assert.equal(pending.access, "unknown");
@@ -308,6 +312,10 @@ for (const platform of ["github", "gitlab"])
       const final = await second.sync();
       assert.equal(final.access, "revoked");
       assert.equal(final.cleanup, "verified");
+      assert.ok(note.body.startsWith(prefix));
+      assert.ok(note.body.endsWith(suffix));
+      assert.doesNotMatch(note.body, /(?<!\r)\n/);
+      assert.ok(!note.body.includes(second.config.url));
       closed = false;
       assert.equal((await second.sync()).state, "suspended");
       assert.ok(!note.body.includes("https:"));
