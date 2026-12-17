@@ -139,29 +139,46 @@ async function run(file, args) {
   ).stdout.trim();
 }
 // Pin the process generation and its working directory, not just the port.
+async function gitAt(root, timeout, ...args) {
+  return (
+    await exec("/usr/bin/git", args, {
+      cwd: root,
+      timeout,
+      env: {
+        PATH: "/usr/bin:/bin",
+        LC_ALL: "C",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_TERMINAL_PROMPT: "0",
+      },
+    })
+  ).stdout.trimEnd();
+}
 export async function currentBranch(root, timeout = 2000) {
-  const git = async (...args) =>
-    (
-      await exec("/usr/bin/git", args, {
-        cwd: root,
-        timeout,
-        env: {
-          PATH: "/usr/bin:/bin",
-          LC_ALL: "C",
-          GIT_CONFIG_GLOBAL: "/dev/null",
-          GIT_CONFIG_NOSYSTEM: "1",
-          GIT_TERMINAL_PROMPT: "0",
-        },
-      })
-    ).stdout.trimEnd();
   if (
-    (await git("rev-parse", "--show-toplevel")) !== root ||
+    (await gitAt(root, timeout, "rev-parse", "--show-toplevel")) !== root ||
     /[\x00-\x1f\x7f]/.test(root)
   )
     throw Error("WRONG_WORKTREE");
-  const branch = await git("symbolic-ref", "--short", "HEAD");
+  const branch = await gitAt(root, timeout, "symbolic-ref", "--short", "HEAD");
   if (!/^[A-Za-z0-9_./-]{1,128}$/.test(branch)) throw Error("WRONG_BRANCH");
   return branch;
+}
+// Re-check the existing binding in one Git process on normal checkouts.
+// An unborn branch has no commit to resolve. Preserve the original check.
+async function connectedBranch(root, expected) {
+  try {
+    const result = await gitAt(
+      root,
+      2000,
+      "rev-parse",
+      "--show-toplevel",
+      "--symbolic-full-name",
+      "HEAD",
+    );
+    if (result === root + "\nrefs/heads/" + expected) return expected;
+  } catch {}
+  return currentBranch(root);
 }
 async function matchesDirectory(pid, root) {
   if (process.platform === "linux") {
@@ -304,7 +321,7 @@ export async function register(service, journal) {
             processStamp(service, ports),
             service.pairedBranch === undefined
               ? undefined
-              : currentBranch(service.root),
+              : connectedBranch(service.root, service.pairedBranch),
           ]);
           if (
             observed.started !== stamp ||
