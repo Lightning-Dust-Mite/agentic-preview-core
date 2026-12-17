@@ -116,6 +116,14 @@ To request cleanup, run `preview cleanup ID GENERATION --apply`, then `preview i
 | `cleanup: action-required` | Have the owner inspect the service and provider. Keep the journal intact. |
 | `cleanup: verified` | This generation’s recorded references have been released or intentionally retained. A shared tunnel, device resources and borrowed app may still be running. |
 
+**Why a preview can still use disk space after a review**
+
+In this anonymized field example, a browser test on a shared development machine couldn’t start because free disk space was below its safety threshold. Clearing build caches and unused worktrees freed about 16 GiB, leaving a shortfall of roughly 18 GiB.
+
+Two older previews for another project still had servers running after several days. Their files occupied about 30 GiB. A separate directory for active previews was growing too. Nobody had verified which files were safe to remove or how much space that would free. Stopping the wrong server could interrupt a live review.
+
+In PeekFinch, revoke access to the reviewed revision first. Release only resources that you’ve confirmed belong exclusively to that preview. Leave shared services and borrowed apps running. Verify each release. If cleanup is interrupted or ownership is unclear, keep the work visible for inspection and retry. A verified cleanup receipt doesn’t tell you how much disk space you recovered.
+
 For a deleted checkout, use `preview owner-history` in a trusted interactive owner terminal. Use `preview owner-cleanup ID GENERATION --dry-run` to inspect, then `--apply` to request the same limited operation. There is no agent tool for machine-wide inventory. Keep the owner account and terminal outside the agent sandbox.
 
 A connected self-hosted service checks for stop requests while running. After a crash, restart the trusted connector to recover old in-memory routes once it holds the exclusive gateway. The route receipt covers this preview only. Use the [provider rollback guide](provider/README.md#stop-or-dismantle) for a full device teardown. A bound review retires its Access audience after stop. Use a freshly approved audience for another review.
