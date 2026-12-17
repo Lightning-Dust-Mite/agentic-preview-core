@@ -525,10 +525,7 @@ export async function managed(path) {
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
     watch = setInterval(() => {
-      try {
-        if (journal.observe(record).desired === "active") return;
-      } catch {}
-      stop();
+      if (!stillActive()) stop();
     }, 250);
     ready = true;
     console.log(JSON.stringify({ id: pub.id, ...status }));
@@ -541,6 +538,14 @@ export async function managed(path) {
     process.off("SIGTERM", interrupt);
   }
 
+  function stillActive() {
+    try {
+      return journal.observe(record).desired === "active";
+    } catch {
+      return false;
+    }
+  }
+
   // Agents only inspect the existing lease. Never invoke the registry's
   // publish/update paths after startup, even during a concurrent stop.
   async function action(op) {
@@ -551,8 +556,10 @@ export async function managed(path) {
       !route.active() ||
       !(await route.owned()) ||
       (connection && !(await connection.ready())) ||
-      Date.now() >= validUntil ||
-      !ready
+      !ready ||
+      // Offline cleanup can commit during the async checks, before the watcher runs.
+      !stillActive() ||
+      Date.now() >= validUntil
     ) {
       await stop();
       return { error: "UNAVAILABLE" };
