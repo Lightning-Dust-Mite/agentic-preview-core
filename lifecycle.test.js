@@ -635,8 +635,33 @@ test("v1 device stop reports local detach only after real gateway close", async 
     assert.equal(app.listening, true);
     return Response.json({ detached: true, lifecycle: receipt("verified") });
   });
+  // Hold the periodic observer so the named action must see cleanup itself.
+  t.mock.timers.enable({ apis: ["setInterval"] });
   const stop = await managed(file);
-  const result = await stop();
+  const journal = await import("./lifecycle.js");
+  const cli = fileURLToPath(new URL("./cli.js", import.meta.url));
+  const update = async () => {
+    const result = await promisify(execFile)(
+      process.execPath,
+      [cli, "update", "v1"],
+      {
+        env: { HOME: sandbox, PATH: "/bin:/usr/bin:/usr/sbin" },
+      },
+    ).catch((error) => error);
+    return JSON.parse(result.stdout);
+  };
+  let result;
+  try {
+    assert.throws(
+      () => journal.cleanup(".", id, crypto.randomUUID(), true),
+      /STALE_GENERATION/,
+    );
+    assert.deepEqual(await update(), { error: "UNROUTED" });
+    journal.cleanup(".", id, generation, true);
+    assert.deepEqual(await update(), { error: "UNAVAILABLE" });
+  } finally {
+    result = await stop();
+  }
   assert.deepEqual(result.lifecycle, receipt("verified"));
   assert.deepEqual(await stop(), result);
   assert.deepEqual(events, ["publish", "heartbeat", "stop", "detached"]);

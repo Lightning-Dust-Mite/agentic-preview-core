@@ -381,6 +381,24 @@ export async function retryDevice(id, generation) {
     target,
   );
 }
+function stillActive(record) {
+  try {
+    return journal.observe(record).desired === "active";
+  } catch {
+    return false;
+  }
+}
+
+// Redemption and the connected socket ownership check can both outlive a
+// local cleanup. Check this exact generation again before forwarding bytes.
+export function managedGrant(grant, record, deadline) {
+  const until = Math.min(grant.until, deadline());
+  const current = () =>
+    deadline() >= until && stillActive(record) && Date.now() < until;
+  if (!current()) throw Error("UNROUTED");
+  return { ...grant, until, current };
+}
+
 export async function managed(path) {
   const cfg = privateJSON(path, settings);
   if (!validEntry(cfg)) throw Error("INVALID_BINDING");
@@ -418,17 +436,19 @@ export async function managed(path) {
     validUntil = 0;
   const routes = [];
   let redeemAfter = 0;
+  function deadline() {
+    if (!ready || !status.url) return 0;
+    return status.entryExpires
+      ? Math.min(validUntil, Date.parse(status.entryExpires))
+      : validUntil;
+  }
   const server = gateway(routes, null, async (token, req) => {
-    if (!ready || !status.url || Date.now() >= validUntil)
-      throw Error("UNROUTED");
+    const limit = deadline();
+    if (!(Date.now() < limit)) throw Error("UNROUTED");
     if (Date.now() < redeemAfter) throw Error("CONTROL_DENIED");
     try {
       const grant = await authorizeDevice(cfg, pub, key, call, token, req);
-      if (req.method === "WEBSOCKET") {
-        if (!ready || !status.url) throw Error("UNROUTED");
-        grant.until = Math.min(grant.until, validUntil);
-      }
-      return grant;
+      return managedGrant(grant, record, () => Math.min(limit, deadline()));
     } catch (error) {
       if (error.message === "MANAGED_429") {
         redeemAfter = Math.max(redeemAfter, Date.parse(error.retryAt));
@@ -525,10 +545,7 @@ export async function managed(path) {
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
     watch = setInterval(() => {
-      try {
-        if (journal.observe(record).desired === "active") return;
-      } catch {}
-      stop();
+      if (!stillActive(record)) stop();
     }, 250);
     ready = true;
     console.log(JSON.stringify({ id: pub.id, ...status }));
@@ -551,8 +568,10 @@ export async function managed(path) {
       !route.active() ||
       !(await route.owned()) ||
       (connection && !(await connection.ready())) ||
-      Date.now() >= validUntil ||
-      !ready
+      !ready ||
+      // Offline cleanup can commit during the async checks, before the watcher runs.
+      !stillActive(record) ||
+      Date.now() >= validUntil
     ) {
       await stop();
       return { error: "UNAVAILABLE" };

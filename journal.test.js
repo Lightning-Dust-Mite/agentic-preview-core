@@ -771,3 +771,92 @@ test("a missing witness or uncertain owner shutdown never proves detachment", ()
   assert.deepEqual(j.pendingManaged(other.device), []);
   assert.equal(j.observe(item).cleanup, "action-required");
 });
+
+async function delayedGrant(t, method, phase, change) {
+  const { managedGrant } = await import("./device.js");
+  const { gateway } = await import("./gateway.js");
+  const { createServer, get } = await import("node:http");
+  const { once } = await import("node:events");
+  const { WebSocket } = await import("ws");
+  const { pending, pub } = managedFixture();
+  const record = j.attachManaged(pending, pub);
+  let now = Date.now(),
+    forwarded = 0,
+    changed = false,
+    grant;
+  t.mock.method(Date, "now", () => now);
+  const cutoff = now + 5000;
+  async function wait(at) {
+    if (at !== phase) return;
+    await Promise.resolve();
+    if (change === "cleanup")
+      j.cleanup(root, record.id, record.generation, true);
+    else now = cutoff;
+    changed = true;
+  }
+  async function listen(server) {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+    return server.address().port;
+  }
+  const app = createServer((_, res) => {
+    forwarded++;
+    res.end();
+  });
+  app.on("upgrade", (_, socket) => {
+    forwarded++;
+    socket.destroy();
+  });
+  const host = "demo.example.test";
+  const route = {
+    service: { host, hmr: "next", port: await listen(app) },
+    connections: new Set(),
+    active: () => true,
+    epoch: () => 1,
+    matchesRoot: () => true,
+    owned: async () => {
+      await wait("ownership");
+      return true;
+    },
+  };
+  const redeem = async (_, req) => {
+    assert.equal(req.method, method);
+    const result = { until: now + 15000, budget: 65536 };
+    await wait("redemption");
+    grant = managedGrant(result, record, () => cutoff);
+    return grant;
+  };
+  const port = await listen(gateway([route], null, redeem));
+  const headers = { host, "x-preview-grant": "fixture" };
+  if (method === "GET") {
+    const request = get({ host: "127.0.0.1", port, headers });
+    const [res] = await once(request, "response");
+    res.resume();
+    assert.equal(res.statusCode, phase === "redemption" ? 403 : 503);
+  } else {
+    const client = new WebSocket("ws://127.0.0.1:" + port + "/_next/hmr", {
+      headers,
+      origin: "https://" + host,
+    });
+    await assert.rejects(once(client, "open"));
+  }
+  assert.equal(changed, true);
+  if (phase === "redemption") assert.equal(grant, undefined);
+  else {
+    assert.equal(grant.until, cutoff);
+    assert.equal(grant.current(), false);
+  }
+  assert.equal(forwarded, 0);
+}
+for (const method of ["GET", "WEBSOCKET"])
+  for (const phase of ["redemption", "ownership"])
+    for (const change of ["cleanup", "expiry"])
+      test(
+        `managed ${method} denies ${change} during ${phase}`,
+        { timeout: 5000 },
+        (t) => delayedGrant(t, method, phase, change),
+      );
