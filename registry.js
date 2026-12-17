@@ -414,10 +414,14 @@ export async function register(service, journal) {
     refresh();
     if (op === "stop") stop();
     const start = epoch;
+    const receipt = record?.generation;
     const ready = await owned();
     refresh();
     if (storageError) return { error: storageError };
-    if (start !== epoch && expiry) return { error: "CANCELLED" };
+    // A replacement may already have stopped. Its receipt still belongs
+    // only to that generation, even though there is no active URL.
+    if (start !== epoch && (expiry || record?.generation !== receipt))
+      return { error: "CANCELLED" };
     if (op === "check") {
       if (
         !ready ||
