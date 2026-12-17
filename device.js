@@ -541,7 +541,7 @@ export async function managed(path) {
     if (started.error || cancelled) throw Error("START_FAILED");
     expires = Math.min(pub.expires * 1000, Date.parse(started.expires));
     await beat();
-    if (cancelled || shutdown) throw Error("CANCELLED");
+    if (cancelled || shutdown || !route.active()) throw Error("CANCELLED");
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
     watch = setInterval(() => {
@@ -568,6 +568,8 @@ export async function managed(path) {
       !route.active() ||
       !(await route.owned()) ||
       (connection && !(await connection.ready())) ||
+      // The gateway can retire the local route independently of the journal.
+      !route.active() ||
       !ready ||
       // Offline cleanup can commit during the async checks, before the watcher runs.
       !stillActive(record) ||
@@ -655,18 +657,18 @@ export async function managed(path) {
   }
   async function beat() {
     const now = Date.now();
-    if (
-      !route.active() ||
-      now >= expires ||
-      (status?.resumeBefore && now >= Date.parse(status.resumeBefore)) ||
-      !(await route.owned())
-    )
+    const leaseEnd = status?.resumeBefore
+      ? Math.min(expires, Date.parse(status.resumeBefore))
+      : expires;
+    if (!route.active() || now >= leaseEnd || !(await route.owned()))
       throw Error("SERVICE_OFFLINE");
     const healthy = connection ? await connection.ready() : false;
     if ((connection && !healthy) || shutdown || cancelled)
       throw Error("TUNNEL_OFFLINE");
     record = journal.observe(record);
     if (record.desired !== "active") throw Error("CANCELLED");
+    if (!route.active() || Date.now() >= leaseEnd)
+      throw Error("SERVICE_OFFLINE");
     const ack = await call("heartbeat", {
       id: pub.id,
       healthy,
@@ -675,7 +677,8 @@ export async function managed(path) {
     if (
       !route.active() ||
       !(await route.owned()) ||
-      (connection && !(await connection.ready()))
+      (connection && !(await connection.ready())) ||
+      !route.active()
     )
       throw Error("BINDING_LOST");
     if (shutdown || cancelled) throw Error("CANCELLED");
