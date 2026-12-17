@@ -2,12 +2,24 @@
 set -eu
 umask 077
 cd "$(dirname "$0")"
-node -e 'if(Number(process.versions.node.split(".")[0])!==24)process.exit(1)'
-for tool in git lsof ps npm; do command -v "$tool" >/dev/null; done
+install_error() {
+  printf '%s\n' "$1" >&2
+  exit 1
+}
+if ! command -v node >/dev/null || ! node -e 'if(Number(process.versions.node.split(".")[0])!==24)process.exit(1)'; then
+  install_error 'Use Node.js 24 in this terminal. Check node -v before retrying.'
+fi
+for tool in git lsof ps npm; do
+  command -v "$tool" >/dev/null || install_error "Install $tool or add it to PATH in this terminal."
+done
 prefix="$HOME/.local"
 dest="$prefix/share/preview"
+for path in bin/preview share/preview; do
+  if [ -e "$prefix/$path" ] || [ -L "$prefix/$path" ]; then
+    install_error "Installation stopped. Check the existing ~/.local/$path before retrying."
+  fi
+done
 mkdir -p "$prefix/share" "$prefix/bin"
-test ! -e "$prefix/bin/preview" && test ! -L "$prefix/bin/preview" || exit 1
 mkdir "$dest"
 trap 'rm -rf "$dest"' EXIT
 cp LICENSE package.json package-lock.json cli.js ipc.js device.js tunnel-owner.js transport.js app-cookies.js gateway.js lifecycle.js registry.js snapshot.js websocket.js "$dest/"

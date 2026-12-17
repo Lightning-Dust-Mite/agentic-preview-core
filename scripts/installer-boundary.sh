@@ -3,6 +3,32 @@
 set -euo pipefail
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+# A clean shell must explain what to fix before creating an installation.
+mkdir "$tmp/tools" "$tmp/home"
+ln -s "$(command -v dirname)" "$tmp/tools/dirname"
+ln -s "$(command -v git)" "$tmp/tools/git"
+expect_failure() {
+  if HOME="$tmp/home" PATH="$tmp/tools" ./install.sh >"$tmp/out" 2>"$tmp/error"; then exit 1; fi
+  test ! -s "$tmp/out"
+  grep -Fq "$1" "$tmp/error"
+}
+expect_failure "Node.js 24"
+ln -s "$(command -v node)" "$tmp/tools/node"
+expect_failure "lsof"
+test ! -e "$tmp/home/.local"
+for tool in lsof ps npm; do ln -s "$(command -v "$tool")" "$tmp/tools/$tool"; done
+mkdir -p "$tmp/home/.local/bin"
+ln -s "$tmp/missing" "$tmp/home/.local/bin/preview"
+expect_failure '~/.local/bin/preview'
+test "$(readlink "$tmp/home/.local/bin/preview")" = "$tmp/missing"
+test ! -e "$tmp/home/.local/share"
+mv "$tmp/home/.local/bin/preview" "$tmp/saved-link"
+mkdir -p "$tmp/home/.local/share/preview"
+echo retained > "$tmp/home/.local/share/preview/sentinel"
+expect_failure '~/.local/share/preview'
+test "$(cat "$tmp/home/.local/share/preview/sentinel")" = retained
+test ! -L "$tmp/home/.local/bin/preview"
+
 mkdir "$tmp/preview"
 cat > "$tmp/preview/install.sh" <<'SH'
 #!/bin/sh
