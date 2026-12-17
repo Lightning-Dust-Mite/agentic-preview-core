@@ -7,7 +7,7 @@ Run preview_list or `preview list` at the worktree root. Use only a service auth
 
 For a local-only check use preview_check on a named authorized self-hosted app. Do not publish or promote it. The application is borrowed and must stay running.
 
-Call preview_publish with name for a requested private review, then preview_get. Report the private URL, expiry, kind and remote health. Never promise external reachability without a successful authorized browser check. Use preview_update after edits, preview_share only for existing reviewers, and preview_stop followed by preview_get for cleanup. Never kill application processes.
+Call preview_publish with name for a requested private review, then preview_get. Report the private URL, expiry, kind and remote health. Never promise external reachability without a successful authorized browser check. Use preview_update after edits to an active preview. If it returns INACTIVE, ask before publishing again. Use preview_share only for existing reviewers and preview_stop followed by preview_get for cleanup. Never kill application processes.
 
 For `managed: true`, only the operator can start a session. Publish, update and share report the existing lease. If unrouted, report that no URL is available. Do not retry a throttled request or change the transport. Stop ends the session. Expect NO_CONNECTOR_FOR_WORKTREE afterward and report STOP_UNCONFIRMED to the operator.
 

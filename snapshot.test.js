@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { register, socketPath } from "./registry.js";
-test("static review reads committed blobs and refuses symlinks", async (t) => {
+test("static review reads committed blobs, refuses symlinks and only updates active routes", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "preview-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   function git(...args) {
@@ -44,6 +44,8 @@ test("static review reads committed blobs and refuses symlinks", async (t) => {
     return git("rev-parse", "HEAD");
   }
   const service = {
+    name: "demo",
+    host: "demo.example.test",
     folder: "public",
     reviewers: ["review@example.org"],
     root,
@@ -53,7 +55,15 @@ test("static review reads committed blobs and refuses symlinks", async (t) => {
   writeFileSync(file, "dirty");
   const socket = socketPath(root);
   const route = await register(service);
-  assert.equal((await route.action("publish")).revision, service.revision);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const inactive = async () => {
+    assert.deepEqual(await route.action("update"), { error: "INACTIVE" });
+    assert.equal(route.active(), false);
+  };
+  await inactive();
+  const published = await route.action("publish");
+  assert.equal(published.revision, service.revision);
   let result;
   route.render(
     { method: "GET", url: "/" },
@@ -65,6 +75,14 @@ test("static review reads committed blobs and refuses symlinks", async (t) => {
     },
   );
   assert.equal(result, "approved");
+  now += 1000;
+  assert.deepEqual(await route.action("update"), published);
+  await route.action("stop");
+  await inactive();
+  assert.equal((await route.action("publish")).state, "published");
+  now += service.seconds * 1000;
+  assert.equal((await route.action("get")).state, "stopped");
+  await inactive();
   symlinkSync("../index.html", join(root, "public/link.html"));
   await assert.rejects(
     register({ ...service, revision: commit() }),

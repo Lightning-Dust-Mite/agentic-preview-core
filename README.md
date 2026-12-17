@@ -80,7 +80,7 @@ preview stop workshop
 preview get workshop
 ```
 
-Update keeps the same active URL and expiry. Share returns that URL with existing access only. Stop interrupts connected requests. To remove access immediately stop the preview, revoke at Access and update the owner configuration. A SIGHUP to the exact connector PID rereads reviewer lists and stops affected routes. It can only narrow access. Re-provision for additions. A previous token cannot reopen a stopped route until a fresh login. Restarting the connector loses in-memory revocation history, so revoke upstream too. Keep Access applications and audiences unique per service. Remove Cloudflare resources using the provider rollback procedure.
+Update keeps the same active URL and expiry. Share returns that URL with existing access only. If either returns `INACTIVE`, confirm a new review is wanted before running `preview publish NAME` again. Stop interrupts connected requests. To remove access immediately stop the preview, revoke at Access and update the owner configuration. A SIGHUP to the exact connector PID rereads reviewer lists and stops affected routes. It can only narrow access. Re-provision for additions. A previous token cannot reopen a stopped route until a fresh login. Restarting the connector loses in-memory revocation history, so revoke upstream too. Keep Access applications and audiences unique per service. Remove Cloudflare resources using the provider rollback procedure.
 
 ## Agent setup
 
