@@ -89,7 +89,7 @@ export async function upgrade(routes, verify, req, peer, head, managed) {
   )
     return peer.destroy();
   const epoch = route.epoch();
-  let until, consume;
+  let until, consume, current;
   if (managed) {
     // Claim before redemption so parallel handshakes cannot share a route.
     occupied.add(route);
@@ -101,6 +101,7 @@ export async function upgrade(routes, verify, req, peer, head, managed) {
       headers: h,
     });
     until = grant.until;
+    current = grant.current;
     if (
       !Number.isSafeInteger(until) ||
       until > Date.now() + 15000 ||
@@ -149,7 +150,9 @@ export async function upgrade(routes, verify, req, peer, head, managed) {
   await once(socket, "connect");
   if (
     !(await route.owned()) ||
+    epoch !== route.epoch() ||
     !route.active() ||
+    (current && !current()) ||
     peer.destroyed ||
     until <= Date.now()
   )
@@ -173,6 +176,7 @@ export async function upgrade(routes, verify, req, peer, head, managed) {
       peer.destroyed ||
       epoch !== route.epoch() ||
       !route.active() ||
+      (current && !current()) ||
       until <= Date.now()
     )
       return peer.destroy();

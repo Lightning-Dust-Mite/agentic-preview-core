@@ -107,11 +107,15 @@ export function gateway(routes, verify, managed) {
     if (route.connections.size >= 32) return reject(429);
     const epoch = route.epoch();
     let until,
+      current,
       app,
       budget = Infinity;
     try {
       if (managed)
-        ({ until, budget, app } = await managed(h["x-preview-grant"], req));
+        ({ until, budget, app, current } = await managed(
+          h["x-preview-grant"],
+          req,
+        ));
       else
         until = await verify(
           h["cf-access-jwt-assertion"],
@@ -160,6 +164,7 @@ export function gateway(routes, verify, managed) {
       upstream.destroyed ||
       !route.active() ||
       peer.destroyed ||
+      (current && !current()) ||
       until <= Date.now()
     ) {
       upstream.destroy();
