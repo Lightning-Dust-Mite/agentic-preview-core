@@ -1,9 +1,16 @@
 import { after, test } from "node:test";
+import { registerHooks } from "node:module";
 import assert from "node:assert/strict";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  readFileSync,
+  existsSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { fileURLToPath } from "node:url";
 import http from "node:http";
 import { tmpdir } from "node:os";
@@ -152,6 +159,7 @@ test("managed startup reaches heartbeat, refuses a duplicate and cleans up after
     leases = new Set();
   let current,
     expires,
+    testingTunnel = false,
     lose = false;
   t.mock.method(globalThis, "fetch", async (url, opts) => {
     const action = url.split("/").pop();
@@ -171,28 +179,27 @@ test("managed startup reaches heartbeat, refuses a duplicate and cleans up after
     }
     assert.equal(data.id, current);
     if (action === "heartbeat") {
-      assert.equal(data.healthy, false);
+      assert.equal(data.healthy, testingTunnel);
       if (lose === "heartbeat") app.close();
       return Response.json({ expires, routed: true });
     }
     return Response.json({ stopped: true });
   });
   assert.ok(socketPath(".").startsWith(sandbox + "/"));
+  const cli = fileURLToPath(new URL("./cli.js", import.meta.url));
+  const env = { HOME: sandbox, PATH: "/bin:/usr/bin:/usr/sbin" };
+  const run = async (args, cwd = process.cwd()) => {
+    const result = await promisify(execFile)(process.execPath, [cli, ...args], {
+      env,
+      cwd,
+    }).catch((error) => error);
+    return JSON.parse(result.stdout);
+  };
   const stop = await managed(file);
   try {
     assert.deepEqual(events, ["publish", "heartbeat"]);
     await assert.rejects(managed(file), { code: "EADDRINUSE" });
     assert.equal(events.length, 2);
-    const cli = fileURLToPath(new URL("./cli.js", import.meta.url));
-    const env = { HOME: sandbox, PATH: "/bin:/usr/bin:/usr/sbin" };
-    const run = async (args, cwd = process.cwd()) => {
-      const result = await promisify(execFile)(
-        process.execPath,
-        [cli, ...args],
-        { env, cwd },
-      ).catch((error) => error);
-      return JSON.parse(result.stdout);
-    };
     const info = await run(["get", "app"]);
     assert.deepEqual(info, {
       name: "app",
@@ -271,7 +278,60 @@ test("managed startup reaches heartbeat, refuses a duplicate and cleans up after
   } finally {
     await stop();
   }
+  // A concurrent gateway request can retire only the registry route while
+  // the tunnel probe succeeds. Keep the real registry, IPC and journal.
+  const target = new URL("./device.js?route-stop", import.meta.url).href;
+  const fixture = new URL("./scripts/route-fixture.js", import.meta.url).href;
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (
+        context.parentURL === target &&
+        ["./registry.js", "./transport.js"].includes(specifier)
+      )
+        return { shortCircuit: true, url: fixture };
+      return next(specifier, context);
+    },
+  });
+  const { managed: connect } = await import(target).finally(() =>
+    hooks.deregister(),
+  );
+  const { retire, tunnel } = await import(fixture);
+  const config = JSON.parse(readFileSync(file, "utf8"));
+  const paired = join(dir, "tunnel.json");
+  config.tunnel = { binary: "/usr/bin/cloudflared", sha256: "1".repeat(64) };
+  writeFileSync(paired, JSON.stringify(config), { mode: 0o600 });
+  testingTunnel = true;
+  for (const probe of [1, 2, 3]) {
+    let checks = 0;
+    tunnel.ready = async () => {
+      if (++checks === probe) retire();
+      return true;
+    };
+    const start = events.length;
+    if (probe === 3) {
+      const stop = await connect(paired);
+      try {
+        assert.deepEqual(await run(["update", "app"]), {
+          error: "UNAVAILABLE",
+        });
+      } finally {
+        await stop();
+      }
+    } else {
+      await assert.rejects(
+        connect(paired).then((stop) => stop()),
+        probe === 1 ? /SERVICE_OFFLINE/ : /BINDING_LOST/,
+      );
+    }
+    assert.equal(checks, probe);
+    assert.deepEqual(
+      events.splice(start),
+      probe === 1 ? ["publish", "stop"] : ["publish", "heartbeat", "stop"],
+    );
+    assert.equal(existsSync(socketPath(".")), false);
+  }
   const port = app.address().port;
+  testingTunnel = false;
   lose = "heartbeat";
   await assert.rejects(managed(file), /BINDING_LOST/);
   assert.equal(existsSync(socketPath(".")), false);
