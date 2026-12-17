@@ -484,7 +484,12 @@ export function cleanup(root, id, generation, apply) {
   return transaction(apply, (db) => {
     const item = inspectTarget(db, root, id, generation);
     if (!apply) return snapshot(item.record, Date.now());
-    if (item.record.cleanup === "verified" || item.managedState === "unknown")
+    // Repeating a local stop cannot clear the provider's inspection requirement.
+    if (
+      item.record.cleanup === "verified" ||
+      item.managedState === "unknown" ||
+      (item.record.exposure === "managed" && item.record.desired === "stopped")
+    )
       return item.record;
     item.record = intent(item.record, "stopped");
     return save(db, item);
@@ -849,7 +854,8 @@ export function recoverPublication(target, device, leaseHash, value) {
     )
       fail("STALE_GENERATION");
     forgetProof(db, item.record);
-    item.record = intent(r, "interrupted");
+    // Keep the provider's stop evidence even if the follow-up request is lost.
+    item.record = active ? intent(r, "interrupted") : r;
     if (lost.closed === 1) item.managedState = "detached";
     else {
       item.record.cleanup = "action-required";
