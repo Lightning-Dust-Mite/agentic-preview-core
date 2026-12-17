@@ -298,3 +298,34 @@ test("a missing accepted socket denies only its own connected peer", async () =>
   );
   assert.equal(calls, 1);
 });
+
+test("a late ownership failure cannot stop a later publication", async (t) => {
+  const port = await listen(t, http.createServer());
+  const service = {
+    name: "demo",
+    root: process.cwd(),
+    pid: process.pid,
+    seconds: 30,
+    reviewers: ["test@example.org"],
+    port,
+  };
+  const route = await register(service);
+  assert.equal((await route.action("publish")).state, "published");
+
+  // identity() captures the unexpected owner before its first await.
+  service.pid = 0;
+  const previous = route.owned();
+  service.pid = process.pid;
+  route.stop();
+  const stopped = route.epoch();
+  const replacement = route.action("publish");
+  assert.equal(await previous, false);
+  const active = await replacement;
+  assert.equal(active.state, "published");
+  assert.equal(route.active(), true);
+  assert.equal(route.epoch(), stopped + 1);
+
+  service.pid = 0;
+  assert.equal(await route.owned(), false);
+  assert.equal(route.active(), false);
+});
