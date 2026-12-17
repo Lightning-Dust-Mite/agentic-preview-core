@@ -913,3 +913,41 @@ for (const method of ["GET", "WEBSOCKET"])
         { timeout: 5000 },
         (t) => delayedGrant(t, method, phase, change),
       );
+
+test("a delayed stop cannot retract a released resource on a pending generation", () => {
+  for (const kind of ["device-binding", "route"]) {
+    const { pending, pub, target, receipt } = managedFixture();
+    j.attachManaged(pending, pub);
+    j.detachManaged(target, true);
+    const earlier = receipt(false);
+    const current = {
+      ...earlier,
+      cleanup: "action-required",
+      nextAction: "inspect",
+      resources: earlier.resources.map((r) =>
+        r.kind === kind ? { ...r, outcome: "released" } : r,
+      ),
+    };
+    j.managedFeedback(target, current);
+    // Provider timestamps can have second precision. Receipt order alone is insufficient.
+    assert.deepEqual(j.managedFeedback(target, earlier), current);
+    const other = {
+      ...earlier,
+      resources: earlier.resources.map((r) =>
+        r.ownership === "exclusive" && r.kind !== kind
+          ? { ...r, outcome: "released" }
+          : r,
+      ),
+    };
+    assert.deepEqual(j.managedFeedback(target, other), current);
+    const later = new Date(Date.now() + 80000).toISOString();
+    const held = { ...current, retryAt: later };
+    assert.deepEqual(
+      j.managedFeedback(target, { ...earlier, retryAt: later }),
+      held,
+    );
+    assert.deepEqual(j.observe(target), held);
+    assert.deepEqual(j.managedFeedback(target, receipt(true)), receipt(true));
+    assert.deepEqual(j.managedFeedback(target, earlier), receipt(true));
+  }
+});
