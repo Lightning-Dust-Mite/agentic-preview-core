@@ -176,7 +176,7 @@ async function connectedBranch(root, expected) {
       "--symbolic-full-name",
       "HEAD",
     );
-    if (result === root + "\nrefs/heads/" + expected) return expected;
+    return result === root + "\nrefs/heads/" + expected ? expected : null;
   } catch {}
   return currentBranch(root);
 }
@@ -227,7 +227,8 @@ const helper = fileURLToPath(new URL("./darwin-owner", import.meta.url));
 function installedHelper() {
   if (
     process.platform !== "darwin" ||
-    helper !== join(homedir(), ".local/share/preview/darwin-owner")
+    helper !==
+      join(realpathSync(homedir()), ".local/share/preview/darwin-owner")
   )
     return false;
   let file;
