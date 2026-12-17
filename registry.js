@@ -138,20 +138,19 @@ async function run(file, args) {
     })
   ).stdout.trim();
 }
-// Pin the process generation and its working directory, not just the port.
 // Apple's /usr/bin/git resolves a developer tool on every invocation.
 // Only skip the shim for the selected, root-owned Command Line Tools.
 // Never select a Git executable from the service directory or PATH.
 const systemGit = "/usr/bin/git";
-async function selectedGit() {
+export async function selectedGit(lookup = run, inspect = lstatSync) {
   const path = "/Library/Developer/CommandLineTools/usr/bin/git";
   try {
-    if ((await run("/usr/bin/xcrun", ["--find", "git"])) !== path)
+    if ((await lookup("/usr/bin/xcrun", ["--find", "git"])) !== path)
       return systemGit;
     let current = "";
     for (const part of path.slice(1).split("/")) {
       current += "/" + part;
-      const st = lstatSync(current);
+      const st = inspect(current);
       if (
         st.uid !== 0 ||
         st.mode & 0o022 ||

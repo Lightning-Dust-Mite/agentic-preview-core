@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { createServer } from "node:net";
 import { openSync, closeSync, readFileSync } from "node:fs";
 import { test } from "node:test";
-import { identity } from "./registry.js";
+import { identity, selectedGit } from "./registry.js";
 
 test("a bounded Linux ownership helper sees the app's higher socket descriptor", async (t) => {
   if (process.platform !== "linux") return t.skip("Linux helper only");
@@ -29,4 +29,64 @@ test("a bounded Linux ownership helper sees the app's higher socket descriptor",
   };
   assert.ok(await identity(target));
   await assert.rejects(identity({ ...target, root: "/" }), /OWNER_MISMATCH/);
+});
+
+test("only selected root-owned Command Line Tools can replace the Git shim", async () => {
+  const shim = "/usr/bin/git";
+  const path = "/Library/Developer/CommandLineTools/usr/bin/git";
+  const selection = async () => path;
+  const seen = [];
+  const safe = (file) => {
+    seen.push(file);
+    return {
+      uid: 0,
+      mode: 0o755,
+      isFile: () => file === path,
+      isDirectory: () => file !== path,
+    };
+  };
+  assert.equal(await selectedGit(selection, safe), path);
+  assert.deepEqual(seen, [
+    "/Library",
+    "/Library/Developer",
+    "/Library/Developer/CommandLineTools",
+    "/Library/Developer/CommandLineTools/usr",
+    "/Library/Developer/CommandLineTools/usr/bin",
+    path,
+  ]);
+  for (const changed of [
+    { uid: 501 },
+    { mode: 0o775 },
+    { mode: 0o757 },
+    { isDirectory: () => false },
+  ]) {
+    assert.equal(
+      await selectedGit(selection, (file) =>
+        file === "/Library/Developer"
+          ? { ...safe(file), ...changed }
+          : safe(file),
+      ),
+      shim,
+    );
+  }
+  assert.equal(
+    await selectedGit(selection, (file) => ({
+      ...safe(file),
+      isFile: () => false,
+    })),
+    shim,
+  );
+  assert.equal(await selectedGit(async () => "/opt/git", safe), shim);
+  assert.equal(
+    await selectedGit(async () => {
+      throw Error();
+    }, safe),
+    shim,
+  );
+  assert.equal(
+    await selectedGit(selection, () => {
+      throw Error();
+    }),
+    shim,
+  );
 });
