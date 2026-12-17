@@ -854,7 +854,8 @@ export function recoverPublication(target, device, leaseHash, value) {
     )
       fail("STALE_GENERATION");
     forgetProof(db, item.record);
-    item.record = intent(r, "interrupted");
+    // Keep the provider's stop evidence even if the follow-up request is lost.
+    item.record = active ? intent(r, "interrupted") : r;
     if (lost.closed === 1) item.managedState = "detached";
     else {
       item.record.cleanup = "action-required";

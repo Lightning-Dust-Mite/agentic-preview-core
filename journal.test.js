@@ -595,6 +595,44 @@ test("recover a committed publish with a lost response without storing or replay
   assert.equal(sent.length, 3);
 });
 
+test("a lost stop reply preserves a provider dispute recovered after a lost publish", async () => {
+  const { retryDetached } = await import("./device.js");
+  const { device, receipt, target } = managedFixture();
+  const local = j.allocate(
+    { name: "response", root },
+    "managed",
+    Date.now() + 90000,
+    device,
+    randomUUID(),
+  );
+  j.detachManaged(local, true);
+  const [{ leaseHash }] = j.managedRetries(device);
+  const disputed = {
+    ...receipt(false),
+    cleanup: "action-required",
+    nextAction: "inspect",
+    retryAt: new Date(Date.now() + 120000).toISOString(),
+  };
+  const sent = [];
+  const call = async (action, body) => {
+    sent.push([action, body]);
+    if (action === "recover") return { lifecycle: disputed };
+    throw Error("LOST_RESPONSE");
+  };
+  await assert.rejects(retryDetached(call, device, local), /LOST_RESPONSE/);
+  assert.throws(() => j.observe(local), /NOT_AUTHORIZED/);
+  assert.deepEqual(j.observe(target), disputed);
+  assert.deepEqual(
+    j.cleanup(root, target.id, target.generation, true),
+    disputed,
+  );
+  await retryDetached(call, device);
+  assert.deepEqual(sent, [
+    ["recover", { leaseHash }],
+    ["stop", target],
+  ]);
+});
+
 test("unresolved publish after abrupt death can revoke but never confirm detachment", async (t) => {
   const { retryDetached } = await import("./device.js");
   const { device, receipt, target } = managedFixture();
