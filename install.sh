@@ -11,6 +11,10 @@ test ! -e "$prefix/bin/preview" && test ! -L "$prefix/bin/preview" || exit 1
 mkdir "$dest"
 trap 'rm -rf "$dest"' EXIT
 cp LICENSE package.json package-lock.json cli.js ipc.js device.js tunnel-owner.js transport.js app-cookies.js gateway.js lifecycle.js registry.js snapshot.js websocket.js "$dest/"
+# Use the existing compiler only. Never trigger a tools download.
+if [ "$(uname -s)" = Darwin ] && /usr/bin/xcode-select -p >/dev/null 2>&1; then
+  /usr/bin/clang -std=c11 -Wall -Wextra -O2 darwin-owner.c -o "$dest/darwin-owner"
+fi
 mkdir -p "$dest/skills/private-preview" "$dest/provider" "$dest/review"
 cp skills/private-preview/SKILL.md "$dest/skills/private-preview/"
 cp provider/pair.js provider/cloudflare.js provider/setup.js provider/lease.js provider/start.js provider/README.md "$dest/provider/"

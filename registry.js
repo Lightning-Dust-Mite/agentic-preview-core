@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { z } from "zod";
 const exec = promisify(execFile);
@@ -204,6 +205,35 @@ export async function identity({ root, port, pid, pairedBranch }) {
     throw Error("WRONG_BRANCH");
   return run("ps", ["-p", String(pid), "-o", "lstart="]);
 }
+const helper = fileURLToPath(new URL("./darwin-owner", import.meta.url));
+function installedHelper() {
+  if (
+    process.platform !== "darwin" ||
+    helper !== join(homedir(), ".local/share/preview/darwin-owner")
+  )
+    return false;
+  let file;
+  try {
+    file = lstatSync(helper);
+  } catch (e) {
+    if (e.code === "ENOENT") return false;
+    throw e;
+  }
+  if (!file.isFile() || file.uid !== process.getuid() || file.mode & 0o022)
+    throw Error("UNSAFE_HELPER");
+  return true;
+}
+async function processStamp(s, peers = []) {
+  const stamp = await run(helper, [
+    String(s.pid),
+    String(s.port),
+    realpathSync(s.root),
+    ...peers.map(String),
+  ]);
+  if (!/^\d+\.\d{6}$/.test(stamp)) throw Error("OWNER_MISMATCH");
+  return stamp;
+}
+
 export async function register(service, journal) {
   const scope = worktreeScope(service.root);
   function matchesRoot() {
@@ -214,7 +244,12 @@ export async function register(service, journal) {
     }
   }
   const render = service.revision ? await snapshot(service) : null;
+  // Keep the full listener check at registration, publication and heartbeat.
+  const stamp =
+    !render && installedHelper() ? await processStamp(service) : null;
   const generation = render ? null : await identity(service);
+  if (stamp && (await processStamp(service)) !== stamp)
+    throw Error("OWNER_MISMATCH");
   if (!matchesRoot()) throw Error("WRONG_WORKTREE");
   const connections = new Set();
   let expiry = 0,
@@ -252,8 +287,32 @@ export async function register(service, journal) {
       }
     }
   }
-  async function owned() {
+  async function owned(peers) {
+    if (stamp && peers?.length) {
+      try {
+        if (!peers.every((p) => Number.isInteger(p) && p > 0 && p <= 65535))
+          return false;
+        const [observed, branch] = await Promise.all([
+          processStamp(service, peers),
+          service.pairedBranch === undefined
+            ? undefined
+            : currentBranch(service.root),
+        ]);
+        if (
+          observed === stamp &&
+          branch === service.pairedBranch &&
+          matchesRoot()
+        )
+          return true;
+        return false;
+      } catch {
+        return false;
+      }
+    }
     try {
+      if (stamp && (await processStamp(service)) !== stamp)
+        throw Error("OWNER_MISMATCH");
+
       if ((render || generation === (await identity(service))) && matchesRoot())
         return true;
     } catch {}
