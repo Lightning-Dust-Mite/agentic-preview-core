@@ -864,6 +864,7 @@ export function managedFeedback(target, value, retryAt = null) {
     if (!item.managedState || item.record.desired !== "stopped")
       fail("STALE_GENERATION");
     if (item.record.cleanup === "verified") return item.record;
+    const previous = item.record.retryAt;
     if (value) {
       const r = managedReceipt(target, value);
       if (
@@ -894,8 +895,15 @@ export function managedFeedback(target, value, retryAt = null) {
         item.record.cleanup = "action-required";
         item.record.nextAction = "inspect";
       }
-    }
-    item.record.retryAt = retryAt;
+    } else item.record.retryAt = retryAt;
+    // A detached acknowledgement or local failure cannot shorten a live cooldown.
+    if (item.record.cleanup === "verified") item.record.retryAt = null;
+    else if (
+      Date.parse(previous) > Date.now() &&
+      (item.record.retryAt === null ||
+        Date.parse(previous) > Date.parse(item.record.retryAt))
+    )
+      item.record.retryAt = previous;
     return save(db, item);
   });
 }

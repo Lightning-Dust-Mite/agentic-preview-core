@@ -300,6 +300,61 @@ test("managed stop is not a local receipt and failed readback remains recoverabl
   assert.deepEqual(events, ["stop", "detached"]);
   assert.deepEqual(j.observe(live), receipt(true));
 });
+test("managed cleanup keeps the server retry deadline through detachment and a lost reply", async (t) => {
+  const { retryDetached } = await import("./device.js");
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const after = (ms) => new Date(now + ms).toISOString();
+  const { pub, pending, device, receipt, target } = managedFixture();
+  const live = j.attachManaged(pending, pub);
+  j.requestStop(live, "stopped");
+  j.detachManaged(live, true);
+  const stop = { ...receipt(false), retryAt: after(10000) };
+  assert.deepEqual(j.managedFeedback(target, stop), stop);
+  const ack = {
+    ...stop,
+    retryAt: after(20000),
+    resources: stop.resources.map((r) =>
+      r.kind === "device-binding" ? { ...r, outcome: "released" } : r,
+    ),
+  };
+  assert.deepEqual(j.managedFeedback(target, ack), ack);
+  assert.deepEqual(j.managedFeedback(target, { ...ack, retryAt: null }), ack);
+  assert.throws(() => j.managedFeedback(target, { ...ack, retryAt: "later" }), {
+    message: "JOURNAL_UNAVAILABLE",
+  });
+  assert.deepEqual(j.observe(target), ack);
+  const calls = [];
+  const disputed = {
+    ...ack,
+    cleanup: "action-required",
+    nextAction: "inspect",
+    retryAt: after(140000),
+  };
+  const call = async (op, data) => {
+    assert.deepEqual(data, target);
+    calls.push(op);
+    if (op === "stop") return { stopped: true, lifecycle: disputed };
+    if (calls.length === 2) throw Error("LOST_RESPONSE");
+    return {
+      detached: true,
+      lifecycle: { ...receipt(true), retryAt: after(10000) },
+    };
+  };
+  now = Date.parse(ack.retryAt) - 1;
+  await retryDetached(call, device);
+  assert.deepEqual(calls, []);
+  now++;
+  await assert.rejects(retryDetached(call, device, target), /LOST_RESPONSE/);
+  assert.deepEqual(j.observe(target), disputed);
+  now = Date.parse(disputed.retryAt) - 1;
+  await retryDetached(call, device);
+  assert.deepEqual(calls, ["stop", "detached"]);
+  now++;
+  assert.deepEqual(await retryDetached(call, device, target), receipt(true));
+  assert.deepEqual(calls, ["stop", "detached", "stop", "detached"]);
+  assert.deepEqual(j.managedFeedback(target, ack), receipt(true));
+});
 test("unconfirmed managed exit cannot be acknowledged or reclaimed after restart", () => {
   const { pub, pending, device, receipt } = managedFixture();
   const live = j.attachManaged(pending, pub);
@@ -460,7 +515,7 @@ test("a restarted owner revokes only the exact managed route without attesting l
   );
 });
 
-test("recovery preserves uncertain supervisor exit and backs off after a lost stop", async () => {
+test("recovery preserves uncertain supervisor exit and backs off after a lost stop", async (t) => {
   const { retryDetached } = await import("./device.js");
   const { pub, pending, device, receipt, target } = managedFixture();
   const live = j.attachManaged(pending, pub);
@@ -480,7 +535,7 @@ test("recovery preserves uncertain supervisor exit and backs off after a lost st
   const r = j.observe(live);
   assert.equal(r.access, "unknown");
   assert.ok(Date.parse(r.retryAt) > Date.now());
-  j.managedFeedback(live, null);
+  t.mock.method(Date, "now", () => Date.parse(r.retryAt));
   await retryDetached(call, device, target);
   assert.equal(attempts, 2);
   assert.equal(j.observe(live).access, "revoked");
@@ -525,7 +580,7 @@ test("recover a committed publish with a lost response without storing or replay
   assert.equal(sent.length, 3);
 });
 
-test("unresolved publish after abrupt death can revoke but never confirm detachment", async () => {
+test("unresolved publish after abrupt death can revoke but never confirm detachment", async (t) => {
   const { retryDetached } = await import("./device.js");
   const { device, receipt, target } = managedFixture();
   const s = { name: "workshop", root };
@@ -552,7 +607,8 @@ test("unresolved publish after abrupt death can revoke but never confirm detachm
   await retryDetached(call, device);
   assert.equal(calls, 1);
   assert.equal(j.observe(intent).access, "unknown");
-  j.managedFeedback(intent, null);
+  const due = Date.parse(j.observe(intent).retryAt);
+  t.mock.method(Date, "now", () => due);
   await retryDetached(call, device);
   assert.equal(calls, 2);
   assert.equal(j.observe(target).cleanup, "action-required");
