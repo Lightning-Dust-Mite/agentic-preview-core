@@ -347,6 +347,21 @@ test("managed cleanup keeps the server retry deadline through detachment and a l
   now++;
   await assert.rejects(retryDetached(call, device, target), /LOST_RESPONSE/);
   assert.deepEqual(j.observe(target), disputed);
+  // A duplicate offline cleanup cannot resolve an operator dispute.
+  for (const scope of [root, null]) {
+    assert.throws(
+      () => j.cleanup(scope, target.id, randomUUID(), true),
+      /STALE_GENERATION/,
+    );
+    assert.deepEqual(
+      j.cleanup(scope, target.id, target.generation, true),
+      disputed,
+    );
+  }
+  assert.deepEqual(j.inspect(root, target.id), {
+    name: "workshop",
+    ...disputed,
+  });
   now = Date.parse(disputed.retryAt) - 1;
   await retryDetached(call, device);
   assert.deepEqual(calls, ["stop", "detached"]);
