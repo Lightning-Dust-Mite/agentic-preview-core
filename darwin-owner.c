@@ -45,8 +45,7 @@ int main(int argc, char **argv) {
   int pid = number(argv[1], INT_MAX);
   int port = number(argv[2], 65535);
   int peers[LIMIT] = {0};
-  int pending = argc - 4;
-  for (int i = 0; i < pending; i++)
+  for (int i = 0; i < argc - 4; i++)
     peers[i] = number(argv[4 + i], 65535);
 
   struct proc_bsdinfo before = observe(pid, argv[3]);
@@ -78,7 +77,6 @@ int main(int argc, char **argv) {
     for (int j = 0; j < argc - 4; j++) {
       if (peers[j] && peers[j] == ntohs(ip->insi_fport)) {
         peers[j] = 0;
-        pending--;
         break;
       }
     }
@@ -87,8 +85,9 @@ int main(int argc, char **argv) {
   if (listeners != 1 || before.pbi_start_tvsec != after.pbi_start_tvsec ||
       before.pbi_start_tvusec != after.pbi_start_tvusec)
     return 1;
-  if (pending) return 2;
-  printf("%llu.%06llu\n", (unsigned long long)after.pbi_start_tvsec,
+  printf("%llu.%06llu:", (unsigned long long)after.pbi_start_tvsec,
          (unsigned long long)after.pbi_start_tvusec);
+  for (int i = 0; i < argc - 4; i++) putchar(peers[i] ? '0' : '1');
+  putchar('\n');
   return 0;
 }

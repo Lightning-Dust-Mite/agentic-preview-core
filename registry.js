@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
@@ -230,8 +231,13 @@ async function processStamp(s, peers = []) {
     realpathSync(s.root),
     ...peers.map(String),
   ]);
-  if (!/^\d+\.\d{6}$/.test(stamp)) throw Error("OWNER_MISMATCH");
-  return stamp;
+  const parsed = /^(\d+\.\d{6}):([01]*)$/.exec(stamp);
+  if (!parsed || parsed[2].length !== peers.length)
+    throw Error("OWNER_MISMATCH");
+  return {
+    started: parsed[1],
+    accepted: new Set(peers.filter((_, i) => parsed[2][i] === "1")),
+  };
 }
 
 export async function register(service, journal) {
@@ -246,9 +252,9 @@ export async function register(service, journal) {
   const render = service.revision ? await snapshot(service) : null;
   // Keep the full listener check at registration, publication and heartbeat.
   const stamp =
-    !render && installedHelper() ? await processStamp(service) : null;
+    !render && installedHelper() ? (await processStamp(service)).started : null;
   const generation = render ? null : await identity(service);
-  if (stamp && (await processStamp(service)) !== stamp)
+  if (stamp && (await processStamp(service)).started !== stamp)
     throw Error("OWNER_MISMATCH");
   if (!matchesRoot()) throw Error("WRONG_WORKTREE");
   const connections = new Set();
@@ -288,29 +294,32 @@ export async function register(service, journal) {
     }
   }
   async function owned(peers) {
-    if (stamp && peers?.length) {
-      try {
-        if (!peers.every((p) => Number.isInteger(p) && p > 0 && p <= 65535))
-          return false;
-        const [observed, branch] = await Promise.all([
-          processStamp(service, peers),
-          service.pairedBranch === undefined
-            ? undefined
-            : currentBranch(service.root),
-        ]);
-        if (
-          observed === stamp &&
-          branch === service.pairedBranch &&
-          matchesRoot()
-        )
-          return true;
-        return false;
-      } catch {
-        return false;
-      }
-    }
     try {
-      if (stamp && (await processStamp(service)) !== stamp)
+      if (stamp && peers?.length) {
+        const ports = peers.filter(
+          (p) => Number.isInteger(p) && p > 0 && p <= 65535,
+        );
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const [observed, branch] = await Promise.all([
+            processStamp(service, ports),
+            service.pairedBranch === undefined
+              ? undefined
+              : currentBranch(service.root),
+          ]);
+          if (
+            observed.started !== stamp ||
+            branch !== service.pairedBranch ||
+            !matchesRoot()
+          )
+            throw Error("OWNER_MISMATCH");
+          if (attempt || observed.accepted.size === ports.length)
+            return observed.accepted;
+          // The TCP handshake can complete before the app calls accept.
+          // Retry once, then deny only peers with no matching descriptor.
+          await delay(10);
+        }
+      }
+      if (stamp && (await processStamp(service)).started !== stamp)
         throw Error("OWNER_MISMATCH");
 
       if ((render || generation === (await identity(service))) && matchesRoot())
