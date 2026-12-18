@@ -101,6 +101,17 @@ const errors = [
 ];
 export const journalError = (error) =>
   errors.includes(error?.message) ? error.message : "JOURNAL_UNAVAILABLE";
+function journalFile() {
+  const st = lstatSync(file, { bigint: true });
+  if (
+    !st.isFile() ||
+    st.nlink !== 1n ||
+    st.uid !== BigInt(process.getuid()) ||
+    st.mode & 0o077n
+  )
+    fail("JOURNAL_UNAVAILABLE");
+  return st;
+}
 // All changes, including the capacity check, share one OS-released writer lock.
 // A dry run never creates the directory, schema or database.
 function transaction(write, fn) {
@@ -118,14 +129,7 @@ function transaction(write, fn) {
         if (error.code !== "EEXIST") throw error;
       }
     }
-    const st = lstatSync(file);
-    if (
-      !st.isFile() ||
-      st.nlink !== 1 ||
-      st.uid !== process.getuid() ||
-      st.mode & 0o077
-    )
-      fail("JOURNAL_UNAVAILABLE");
+    journalFile();
     db = new DatabaseSync(file, { readOnly: !write, timeout: 500 });
     db.exec("PRAGMA trusted_schema=OFF");
     if (write) db.exec("PRAGMA synchronous=FULL; BEGIN IMMEDIATE");
@@ -400,6 +404,51 @@ export function allocate(s, exposure, expires, device = null, lease) {
     return record;
   });
 }
+// One reader per live managed publication. Each get finishes its own
+// SQLite read. Never keep a transaction, row or authorization decision
+// across requests or across the two checks of a single request.
+export function deliveryReader({ id, generation }) {
+  let db;
+  function close() {
+    const reader = db;
+    db = undefined;
+    reader?.close();
+  }
+  try {
+    checkDir(directory);
+    const opened = journalFile();
+    function sameFile() {
+      checkDir(directory);
+      const st = journalFile();
+      return (
+        st.dev === opened.dev &&
+        st.ino === opened.ino &&
+        (st.mode & 0o400n) !== 0n
+      );
+    }
+    db = new DatabaseSync(file, { readOnly: true, timeout: 500 });
+    db.exec("PRAGMA trusted_schema=OFF");
+    const version = db.prepare("PRAGMA user_version");
+    const load = db.prepare(lookup);
+    return {
+      close,
+      active() {
+        if (!db) return false;
+        try {
+          if (!sameFile() || version.get().user_version !== 1) return false;
+          const { record } = checkedRecord(load.get(id), null, id, generation);
+          return record.desired === "active" && sameFile();
+        } catch {
+          return false;
+        }
+      },
+    };
+  } catch {
+    close();
+    fail("JOURNAL_UNAVAILABLE");
+  }
+}
+
 export function observe({ id, generation }, heartbeat = false) {
   return transaction(heartbeat, (db) => {
     const item = exact(db, id, generation);
@@ -471,8 +520,11 @@ export function inspect(root, id) {
   if (!record) fail("NOT_AUTHORIZED");
   return record;
 }
+const lookup = "SELECT data FROM receipts WHERE id=?";
 function inspectTarget(db, root, id, generation) {
-  const row = db?.prepare("SELECT data FROM receipts WHERE id=?").get(id);
+  return checkedRecord(db?.prepare(lookup).get(id), root, id, generation);
+}
+function checkedRecord(row, root, id, generation) {
   if (!row) fail("NOT_AUTHORIZED");
   const item = decode(row);
   if (root !== null && scope(root) !== item.scope) fail("NOT_AUTHORIZED");

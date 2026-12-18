@@ -826,13 +826,15 @@ test("a missing witness or uncertain owner shutdown never proves detachment", ()
 });
 
 async function delayedGrant(t, method, phase, change) {
-  const { managedGrant } = await import("./device.js");
+  const { managedDelivery } = await import("./device.js");
   const { gateway } = await import("./gateway.js");
   const { createServer, get } = await import("node:http");
   const { once } = await import("node:events");
   const { WebSocket } = await import("ws");
   const { pending, pub } = managedFixture();
   const record = j.attachManaged(pending, pub);
+  const delivery = managedDelivery(record);
+  t.after(() => delivery.close());
   let now = Date.now(),
     forwarded = 0,
     changed = false,
@@ -880,7 +882,7 @@ async function delayedGrant(t, method, phase, change) {
     assert.equal(req.method, method);
     const result = { until: now + 15000, budget: 65536 };
     await wait("redemption");
-    grant = managedGrant(result, record, () => cutoff);
+    grant = delivery.grant(result, () => cutoff);
     return grant;
   };
   const port = await listen(gateway([route], null, redeem));
@@ -950,4 +952,83 @@ test("a delayed stop cannot retract a released resource on a pending generation"
     assert.deepEqual(j.managedFeedback(target, receipt(true)), receipt(true));
     assert.deepEqual(j.managedFeedback(target, earlier), receipt(true));
   }
+});
+
+test("delivery reads a committed stop from a separate process between grant and dispatch", async (t) => {
+  const { execFileSync } = await import("node:child_process");
+  const { managedDelivery } = await import("./device.js");
+  const { pending, pub } = managedFixture();
+  const record = j.attachManaged(pending, pub);
+  const delivery = managedDelivery(record);
+  t.after(() => delivery.close());
+  const deadline = Date.now() + 15000;
+  const issue = () => delivery.grant({ until: deadline }, () => deadline);
+  const grant = issue();
+  assert.ok(grant.current());
+  j.observe(record, true);
+  assert.ok(grant.current());
+  execFileSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      'import {requestStop} from "./lifecycle.js"; requestStop({id:process.argv[1],generation:process.argv[2]}, "stopped");',
+      record.id,
+      record.generation,
+    ],
+    { cwd: import.meta.dirname, env: { HOME: home } },
+  );
+  assert.equal(grant.current(), false);
+  assert.throws(issue, /UNROUTED/);
+});
+
+test("delivery fails closed on changed journal identity, permissions, schema or generation", async (t) => {
+  const { chmodSync, renameSync } = await import("node:fs");
+  const { DatabaseSync } = await import("node:sqlite");
+  const { managedDelivery } = await import("./device.js");
+  const { pending, pub } = managedFixture();
+  const record = j.attachManaged(pending, pub);
+  const issue = (delivery) =>
+    delivery.grant({ until: Date.now() + 9000 }, () => Date.now() + 15000);
+  function open(target = record) {
+    const d = managedDelivery(target);
+    t.after(() => d.close());
+    return d;
+  }
+  assert.throws(
+    () => issue(open({ ...record, generation: randomUUID() })),
+    /UNROUTED/,
+  );
+  const closed = open();
+  const stale = issue(closed);
+  closed.close();
+  assert.equal(stale.current(), false);
+  assert.throws(() => issue(closed), /UNROUTED/);
+  for (const [path, mode, restore] of [
+    [file, 0o640, 0o600],
+    [dir, 0o755, 0o700],
+    [file, 0o200, 0o600],
+  ]) {
+    const check = issue(open());
+    chmodSync(path, mode);
+    try {
+      assert.equal(check.current(), false);
+    } finally {
+      chmodSync(path, restore);
+    }
+  }
+  const check = issue(open());
+  const writer = new DatabaseSync(file);
+  try {
+    writer.exec("PRAGMA user_version=2");
+    assert.equal(check.current(), false);
+    writer.exec("PRAGMA user_version=1");
+  } finally {
+    writer.close();
+  }
+  const active = issue(open());
+  renameSync(file, file + ".old");
+  writeFileSync(file, readFileSync(file + ".old"), { mode: 0o600 });
+  assert.equal(active.current(), false);
+  assert.equal(issue(open()).current(), true);
 });
