@@ -49,13 +49,23 @@ function rpc(query) {
     req.end(JSON.stringify(query));
   });
 }
+class UnavailableServices extends Error {
+  constructor(indexes) {
+    super("SERVICE_OFFLINE");
+    this.unavailableIndexes = indexes;
+  }
+}
+function requireServices(results) {
+  const indexes = results.flatMap((ok, i) => (ok ? [] : [i]));
+  if (indexes.length) throw new UnavailableServices(indexes);
+}
 async function prepare(services, requireOnline) {
   const routes = await Promise.all(
     services.map(async (service) => {
       try {
         return await register(service, journal);
       } catch {
-        if (requireOnline) throw Error("SERVICE_OFFLINE");
+        if (requireOnline) return null;
         return {
           service,
           active: () => false,
@@ -69,6 +79,7 @@ async function prepare(services, requireOnline) {
       }
     }),
   );
+  if (requireOnline) requireServices(routes);
   for (const route of routes) {
     const { name, aud } = route.service;
     const marker = directory + "/suspended-" + aud;
@@ -211,11 +222,8 @@ async function serve(
     if (connect) {
       connection = await connect(() => closed, listeners[0]);
       connection.exited.then(lost);
-      if (
-        !(await Promise.all(routes.map((r) => r.owned()))).every(Boolean) ||
-        !(await connection.ready())
-      )
-        throw Error("START_FAILED");
+      requireServices(await Promise.all(routes.map((r) => r.owned())));
+      if (!(await connection.ready())) throw Error("START_FAILED");
       if (closed) return;
       poll = setTimeout(probe, 2000);
     }
@@ -449,10 +457,11 @@ try {
         ? error.message
         : "STOP_UNCONFIRMED",
     });
-  else if (op === "start" && error.message === "SERVICE_OFFLINE")
+  else if (op === "start" && error instanceof UnavailableServices)
     out({
       error: "START_FAILED",
-      check: `Verify each service in ~/.preview-local/cloudflare/connector.json. If an app restarted, follow the PID instructions in ${selfHostedGuide}.`,
+      unavailableIndexes: error.unavailableIndexes,
+      check: `Verify ${error.unavailableIndexes.map((i) => "services[" + i + "]").join(", ")} in ~/.preview-local/cloudflare/connector.json. If an app restarted, follow the PID instructions in ${selfHostedGuide}.`,
     });
   else
     out({

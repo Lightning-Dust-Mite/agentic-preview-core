@@ -87,6 +87,8 @@ From the authorized checkout, use `preview publish NAME` and verify the resultin
 
 `preview start` reads `~/.preview-local/cloudflare/connector.json`. Editing `cloudflare.json` alone cannot refresh a running service. Keep that original setup file for rollback. Do not rerun `apply` for a PID change.
 
+If startup cannot verify an app, no routes open. Look for `unavailableIndexes` in the `START_FAILED` result. For example, `[0, 2]` means the first and third entries in the `services` array. Check each listed entry before retrying. Only update a PID for a verified live app. Pinned reviews have no PID.
+
 1. In the owner terminal, stop the connector with Ctrl-C if it is running. This stops every route on this device. Wait for tunnel shutdown before editing.
 2. Independently confirm the same approved app, owner, working directory and loopback port. Use the app server's new PID. If you cannot verify the process, leave the connector stopped.
 3. In a private editor, change only the matching live service's `pid` in `~/.preview-local/cloudflare/connector.json`. Preserve file mode 0600. Leave all other settings, credentials and journal entries intact.
