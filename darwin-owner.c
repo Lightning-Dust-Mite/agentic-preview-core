@@ -39,6 +39,14 @@ static struct proc_bsdinfo observe(int pid, const char *root) {
 }
 
 int main(int argc, char **argv) {
+  // Only the installer calls this mode. It never emits a listener stamp.
+  if (argc == 2 && !strcmp(argv[1], "--self-check")) {
+    char root[MAXPATHLEN];
+    if (!getcwd(root, sizeof root)) return 1;
+    observe(getpid(), root);
+    return 0;
+  }
+
   if (argc < 4 || argc > 4 + LIMIT || argv[3][0] != '/' ||
       strlen(argv[3]) >= MAXPATHLEN)
     return 1;

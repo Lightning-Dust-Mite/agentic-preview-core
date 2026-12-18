@@ -14,7 +14,20 @@ bin="$HOME/.local/bin/preview"
 test -x "$bin"
 if [[ $(uname -s) = Darwin ]]; then
   test -x "$HOME/.local/share/preview/darwin-owner"
+  result=$("$HOME/.local/share/preview/darwin-owner" --self-check)
+  test -z "$result"
   node scripts/darwin-owner.mjs
+  # A successful compile alone does not establish that the helper can run.
+  (
+    export HOME="$tmp/failed"
+    mkdir "$HOME"
+    awk '{print} /^int main\(/ {print "  return 1;"}' darwin-owner.c > "$tmp/broken.c"
+    mv "$tmp/broken.c" darwin-owner.c
+    if ./install.sh >"$tmp/failure.log" 2>&1; then exit 1; fi
+    grep -F 'macOS helper could not verify itself' "$tmp/failure.log"
+    test ! -e "$HOME/.local/share/preview"
+    test ! -L "$HOME/.local/bin/preview"
+  )
 fi
 test -s "$HOME/.local/share/preview/LICENSE"
 test -s "$HOME/.local/share/preview/provider/start.js"
