@@ -411,3 +411,31 @@ test("a group cannot outgrow the route socket limit when peers disconnect", asyn
   );
   assert.deepEqual(results, [...Array(32).fill(true), false]);
 });
+
+test("a late socket cannot replace a queued observation for the current publication", async () => {
+  const check = connectedChecks({ serialize: true });
+  const started = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  const observed = [];
+  const route = {
+    epoch: () => 2,
+    active: () => true,
+    async owned(ports) {
+      observed.push([...ports]);
+      if (ports.includes(21)) {
+        started.resolve();
+        await release.promise;
+      }
+      return true;
+    },
+  };
+  const one = check(route, 2, 21);
+  await started.promise;
+  const two = check(route, 2, 22);
+  const stale = check(route, 1, 11);
+  const three = check(route, 2, 23);
+  assert.equal(await stale, false);
+  release.resolve();
+  assert.deepEqual(await Promise.all([one, two, three]), [true, true, true]);
+  assert.deepEqual(observed, [[21], [22, 23]]);
+});

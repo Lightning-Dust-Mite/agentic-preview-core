@@ -57,6 +57,7 @@ export function connectedChecks({ serialize = false } = {}) {
     );
   }
   return (route, epoch, localPort) => {
+    if (epoch !== route.epoch()) return Promise.resolve(false);
     const waiting = pending.get(route);
     const same = waiting && waiting.epoch === epoch;
     if (same && !waiting.running) {
