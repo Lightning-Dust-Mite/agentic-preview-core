@@ -21,6 +21,48 @@ import {
   rollback,
 } from "./cloudflare.js";
 
+// Parser errors may include private paths, unknown keys and input values.
+// Only schema-defined top-level names may appear in an owner diagnostic.
+class SetupError extends Error {
+  constructor(code, check) {
+    super(code);
+    this.check = check;
+  }
+}
+function readOwner(file) {
+  try {
+    checkDir(directory);
+    if (realpathSync(file) !== join(realpathSync(directory), "cloudflare.json"))
+      throw Error("PRIVATE_FILE_REQUIRED");
+    return privateJSON(file, owner);
+  } catch (error) {
+    if (error.code === "ENOENT")
+      throw new SetupError(
+        "OWNER_CONFIG_REQUIRED",
+        "Check ~/.preview-local/cloudflare.json. For rollback, restore the original configuration.",
+      );
+    if (error instanceof SyntaxError)
+      throw new SetupError(
+        "INVALID_OWNER_JSON",
+        "Check the JSON syntax in cloudflare.json.",
+      );
+    if (!(error instanceof z.ZodError)) throw error;
+    const first = error.issues[0];
+    const field = first?.path[0];
+    if (field === "services" || first?.message === "INVALID_SERVICES")
+      throw new SetupError(
+        "INVALID_SERVICES",
+        "Check services in cloudflare.json against the setup guide. Each host needs one label under the configured zone.",
+      );
+    throw new SetupError(
+      "INVALID_OWNER_CONFIG",
+      typeof field === "string" && Object.hasOwn(owner.shape, field)
+        ? "Check " + field + " in cloudflare.json."
+        : "Check the fields in cloudflare.json against the setup guide.",
+    );
+  }
+}
+
 async function run() {
   process.umask(0o077);
   const [operation, file, ...extra] = process.argv.slice(2);
@@ -31,10 +73,7 @@ async function run() {
   )
     throw Error("INVALID_ARGUMENT");
   const root = join(directory, "cloudflare");
-  checkDir(directory);
-  if (realpathSync(file) !== join(realpathSync(directory), "cloudflare.json"))
-    throw Error("PRIVATE_FILE_REQUIRED");
-  const c = privateJSON(file, owner);
+  const c = readOwner(file);
   const api = client(c.token);
 
   mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -113,7 +152,10 @@ try {
               "Wait for the provider cooldown. Inspect the rollback journal before another apply.",
           }
         : {
-            check: "Verify private config, authorization and rollback journal.",
+            check:
+              error instanceof SetupError
+                ? error.check
+                : "Verify private config, authorization and rollback journal.",
           }),
     }),
   );
