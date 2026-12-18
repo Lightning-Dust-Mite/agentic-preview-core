@@ -52,6 +52,30 @@ function verifySetup({ device, tag, resources }, services) {
     throw Error("INCOMPLETE_SETUP");
 }
 
+// Report only the failed step. Parser errors can include owner input.
+export class TransportSetupError extends Error {}
+function loadTransport() {
+  let settings;
+  try {
+    settings = privateJSON(join(directory, "transport.json"), transport);
+  } catch (error) {
+    if (error.code === "ENOENT")
+      throw new TransportSetupError("TRANSPORT_MISSING");
+    if (error instanceof SyntaxError || error instanceof z.ZodError)
+      throw new TransportSetupError("TRANSPORT_INVALID");
+    throw new TransportSetupError("TRANSPORT_PRIVATE_REQUIRED");
+  }
+  try {
+    return verifiedBinary(settings);
+  } catch (error) {
+    throw new TransportSetupError(
+      error.message === "BINARY_MISMATCH"
+        ? "BINARY_MISMATCH"
+        : "BINARY_UNREADABLE",
+    );
+  }
+}
+
 export async function selfHosted(serve) {
   process.umask(0o077);
   const root = join(directory, "cloudflare");
@@ -66,9 +90,7 @@ export async function selfHosted(serve) {
       settings.services,
     );
     const token = tunnelToken.parse(privateText(join(root, "tunnel.token")));
-    const executable = verifiedBinary(
-      privateJSON(join(directory, "transport.json"), transport),
-    );
+    const executable = loadTransport();
     await serve(path, settings, (cancelled, server) =>
       supervise(server, executable, token, cancelled),
     );

@@ -73,6 +73,17 @@ node "$HOME/.local/share/preview/provider/setup.js" apply "$HOME/.preview-local/
 
 Keep the generated connector, journal and device token private. Independently verify the installed cloudflared binary against its trusted distribution. In your owner shell create `~/.preview-local/transport.json` with mode 0600. Include exactly two fields. Set `binary` to `/usr/bin/cloudflared`, `/usr/local/bin/cloudflared` or `/opt/homebrew/bin/cloudflared`. Set `sha256` to the verified lowercase 64-character SHA-256 digest of the executable. Recheck and update the pin after an upgrade.
 
+For example, if you installed cloudflared under `/usr/local/bin`, replace the placeholder below with the hash you verified against the trusted distribution.
+
+```json
+{
+  "binary": "/usr/local/bin/cloudflared",
+  "sha256": "REPLACE_WITH_VERIFIED_SHA256"
+}
+```
+
+If `preview start` returns `START_FAILED`, follow the `check` field. A `TRANSPORT_MISSING`, `TRANSPORT_INVALID` or `TRANSPORT_PRIVATE_REQUIRED` reason refers to the settings file. For `BINARY_UNREADABLE`, check the installation path. For `BINARY_MISMATCH`, stop and verify the executable independently before changing the pin.
+
 Start the approved apps, confirm their configured PIDs and working directories, and leave ports 48971 and 48972 free. Run this in the trusted owner terminal.
 
 ```sh
