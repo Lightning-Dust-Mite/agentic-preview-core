@@ -439,3 +439,49 @@ test("a late socket cannot replace a queued observation for the current publicat
   assert.deepEqual(await Promise.all([one, two, three]), [true, true, true]);
   assert.deepEqual(observed, [[21], [22, 23]]);
 });
+
+test("only an unavailable managed redemption maps to a temporary failure", async (t) => {
+  const { RedeemUnavailable } = await import("./gateway.js");
+  const host = "app.example.org";
+  let connections = 0;
+  const app = http.createServer();
+  app.on("connection", (socket) => {
+    connections++;
+    socket.destroy();
+  });
+  const port = await listen(t, app);
+  const route = {
+    service: { host, port },
+    active: () => true,
+    epoch: () => 1,
+    issuedAfter: () => 0,
+    connections: new Set(),
+  };
+  for (const [managed, error, status] of [
+    [true, new RedeemUnavailable(), 503],
+    [false, new RedeemUnavailable(), 403],
+    [true, Error("CONTROL_DENIED"), 403],
+    [true, Error("MANAGED_429"), 403],
+  ]) {
+    let calls = 0;
+    const fail = async () => {
+      calls++;
+      throw error;
+    };
+    const proxy = await listen(
+      t,
+      gateway([route], fail, managed ? fail : null),
+    );
+    const [res] = await once(
+      http.get({ hostname: "127.0.0.1", port: proxy, headers: { host } }),
+      "response",
+    );
+    assert.equal(res.statusCode, status);
+    assert.equal(res.headers["cache-control"], "no-store");
+    let bytes = 0;
+    for await (const chunk of res) bytes += chunk.length;
+    assert.equal(bytes, 0);
+    assert.equal(calls, 1);
+    assert.equal(connections, 0);
+  }
+});

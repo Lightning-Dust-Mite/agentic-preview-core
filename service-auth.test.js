@@ -138,3 +138,48 @@ test("only the bound Service Auth device may send the publication hash", async (
     ],
   ]);
 });
+
+test("managed redemption distinguishes unavailable control from denied access without replay", async (t) => {
+  const { RedeemUnavailable } = await import("./gateway.js");
+  const api = deviceApi({ ...cfg, serviceAuth }, new AbortController().signal);
+  let next,
+    calls = 0;
+  t.mock.method(globalThis, "fetch", async (_url, { signal }) => {
+    calls++;
+    if (next === "timeout") throw new DOMException("unrelated", "TimeoutError");
+    if (next === "body")
+      return {
+        ok: true,
+        status: 200,
+        json: async () => {
+          throw signal.reason;
+        },
+      };
+    return new Response(null, {
+      status: next,
+      headers: { "retry-after": "1" },
+    });
+  });
+  next = 503;
+  await assert.rejects(
+    api("redeem", {}),
+    (e) => e instanceof RedeemUnavailable,
+  );
+  await assert.rejects(api("heartbeat", {}), /CONTROL_DENIED/);
+  next = 403;
+  await assert.rejects(api("redeem", {}), /CONTROL_DENIED/);
+  next = 429;
+  await assert.rejects(api("redeem", {}), /MANAGED_429/);
+  next = "timeout";
+  await assert.rejects(api("redeem", {}), /unrelated/);
+  next = "body";
+  t.mock.method(AbortSignal, "timeout", (ms) => {
+    assert.equal(ms, 3500);
+    return AbortSignal.abort(new DOMException("expired", "TimeoutError"));
+  });
+  await assert.rejects(
+    api("redeem", {}),
+    (e) => e instanceof RedeemUnavailable,
+  );
+  assert.equal(calls, 6);
+});

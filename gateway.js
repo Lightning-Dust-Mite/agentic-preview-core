@@ -88,6 +88,10 @@ export function connectedChecks({ serialize = false } = {}) {
     return accepted(batch.result, localPort);
   };
 }
+// Only the paired device can classify an unavailable redemption service.
+// Never forward upstream error bodies or retry the request.
+export class RedeemUnavailable extends Error {}
+
 export function gateway(routes, verify, managed) {
   const checkConnected = connectedChecks({
     serialize: process.platform === "linux",
@@ -136,8 +140,8 @@ export function gateway(routes, verify, managed) {
           s,
           route.issuedAfter(),
         );
-    } catch {
-      return reject(403);
+    } catch (error) {
+      return reject(managed && error instanceof RedeemUnavailable ? 503 : 403);
     }
     if (route.connections.size >= 32) return reject(429);
     if (epoch !== route.epoch() || !route.active() || !(until > Date.now()))
