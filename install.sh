@@ -27,6 +27,14 @@ cp LICENSE package.json package-lock.json cli.js ipc.js device.js tunnel-owner.j
 if [ "$(uname -s)" = Darwin ] && /usr/bin/xcode-select -p >/dev/null 2>&1; then
   if /usr/bin/clang -std=c11 -Wall -Wextra -O2 darwin-owner.c -o "$dest/.owner-build"; then
     mv "$dest/.owner-build" "$dest/darwin-owner"
+    # Pay first-launch cost before a real app is waiting for an ownership check.
+    if ! node -e '
+      require("node:child_process").execFileSync(process.argv[1], ["--self-check"], {
+        timeout: 10000, stdio: "ignore"
+      })
+    ' "$dest/darwin-owner" 2>/dev/null; then
+      install_error "The macOS helper could not verify itself. Check local execution permissions and retry installation."
+    fi
   else
     rm -f "$dest/.owner-build"
     echo "Using standard listener checks. macOS helper build unavailable." >&2
