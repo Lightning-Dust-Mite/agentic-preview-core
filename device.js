@@ -16,7 +16,7 @@ import {
   privateJSON,
   register,
 } from "./registry.js";
-import { gateway } from "./gateway.js";
+import { gateway, RedeemUnavailable } from "./gateway.js";
 import { once } from "node:events";
 import { transport, startTunnel } from "./transport.js";
 const settings = z.strictObject({
@@ -85,15 +85,25 @@ export function deviceApi(config, signal) {
         Object.keys(data).length !== 1)
     )
       throw Error("CONTROL_DENIED");
+    const deadline =
+      action === "tunnel"
+        ? AbortSignal.any([signal, AbortSignal.timeout(60000)])
+        : AbortSignal.timeout(3500);
+    function failed(error) {
+      if (
+        action === "redeem" &&
+        deadline.aborted &&
+        (error === deadline.reason || error?.name === "AbortError")
+      )
+        throw new RedeemUnavailable();
+      throw error;
+    }
     const request = await fetch(
       "https://" + management + "/api/device/" + action,
       {
         method: "POST",
         redirect: "error",
-        signal:
-          action === "tunnel"
-            ? AbortSignal.any([signal, AbortSignal.timeout(60000)])
-            : AbortSignal.timeout(3500),
+        signal: deadline,
         headers: {
           ...(serviceAuth
             ? {
@@ -106,7 +116,7 @@ export function deviceApi(config, signal) {
         },
         body: JSON.stringify(data),
       },
-    );
+    ).catch(failed);
     if (request.status === 429) {
       const deadline = retryDeadline(request.headers.get("retry-after"));
       await request.body?.cancel().catch(() => {});
@@ -114,8 +124,12 @@ export function deviceApi(config, signal) {
         retryAt: new Date(deadline).toISOString(),
       });
     }
+    if (action === "redeem" && request.status === 503) {
+      request.body?.cancel().catch(() => {});
+      throw new RedeemUnavailable();
+    }
     if (!request.ok) throw Error("CONTROL_DENIED");
-    return request.json();
+    return request.json().catch(failed);
   };
 }
 export async function authorizeDevice(
