@@ -34,6 +34,25 @@ test("a throttle never retries a write or reveals provider content", async () =>
     assert.equal(retryDeadline(hint, 1000), 61000);
 });
 
+test("a failed response is discarded without hiding the provider status", async () => {
+  let cancelled = 0;
+  const request = client(
+    "fixture",
+    async () =>
+      new Response(
+        new ReadableStream({
+          cancel() {
+            cancelled++;
+            throw Error("not-for-logs");
+          },
+        }),
+        { status: 403 },
+      ),
+  );
+  await assert.rejects(request("/test"), { message: "CLOUDFLARE_403" });
+  assert.equal(cancelled, 1);
+});
+
 test("a new process respects a plan throttle across apply and rollback", (t) => {
   // Leave space for the worktree socket under the macOS temporary directory.
   const home = mkdtempSync(join(tmpdir(), "p-"));
@@ -64,7 +83,14 @@ test("a new process respects a plan throttle across apply and rollback", (t) => 
   const shim = join(home, "fixture.mjs");
   writeFileSync(
     shim,
-    `import {appendFileSync} from 'node:fs';globalThis.fetch=async()=>{appendFileSync(process.env.HOME+'/calls','x');return new Response(null,{status:429,headers:{'Retry-After':'300'}})}`,
+    `import {appendFileSync} from 'node:fs';
+    const mark = s => appendFileSync(process.env.HOME + '/calls', s);
+    globalThis.fetch = async () => {
+      mark('x');
+      // A stalled cancellation must not delay saving the cooldown.
+      const body = new ReadableStream({ cancel() { mark('c'); return new Promise(() => {}); } });
+      return new Response(body, {status:429, headers:{'Retry-After':'300'}});
+    };`,
   );
   const deadlines = new Set();
   for (const op of ["plan", "apply", "rollback", "plan"]) {
@@ -84,7 +110,7 @@ test("a new process respects a plan throttle across apply and rollback", (t) => 
     deadlines.add(result.retryAt);
   }
   assert.equal(deadlines.size, 1);
-  assert.equal(readFileSync(join(home, "calls"), "utf8"), "x");
+  assert.equal(readFileSync(join(home, "calls"), "utf8"), "xc");
   assert.equal(
     statSync(join(dir, "cloudflare", "retry-after.json")).mode & 0o777,
     0o600,
