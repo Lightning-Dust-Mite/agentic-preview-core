@@ -8,12 +8,13 @@ import {
   openSync,
   closeSync,
   readFileSync,
+  readlinkSync,
   mkdtempSync,
   realpathSync,
   rmSync,
 } from "node:fs";
 import { test } from "node:test";
-import { identity, selectedGit } from "./registry.js";
+import { identity, selectedGit, linuxGeneration } from "./registry.js";
 
 test("a bounded Linux ownership helper sees the app's higher socket descriptor", async (t) => {
   if (process.platform !== "linux") return t.skip("Linux helper only");
@@ -120,7 +121,24 @@ test("Linux binds the verified listener to its kernel start tick", async (t) => 
       port: listener.address().port,
       pid: process.pid,
     };
-    assert.equal(await identity(target), "linux:" + expected);
+    const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    const ns = readlinkSync("/proc/self/ns/pid");
+    const generation = await identity(target);
+    assert.match(generation, /^linux:[a-f0-9]{64}$/);
+    assert.equal(generation, linuxGeneration(boot, ns, expected));
+    const next = (boot[0] === "0" ? "1" : "0") + boot.slice(1);
+    assert.notEqual(generation, linuxGeneration(next, ns, expected));
+    assert.notEqual(generation, linuxGeneration(boot, "pid:[1]", expected));
+    assert.notEqual(
+      generation,
+      linuxGeneration(boot, ns, String(BigInt(expected) + 1n)),
+    );
+    for (const args of [
+      ["", ns, expected],
+      [boot, "", expected],
+      [boot, ns, ""],
+    ])
+      assert.throws(() => linuxGeneration(...args), /OWNER_MISMATCH/);
     await assert.rejects(identity({ ...target, pid: 0 }), /OWNER_MISMATCH/);
   } finally {
     process.title = old;

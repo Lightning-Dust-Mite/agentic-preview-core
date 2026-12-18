@@ -244,6 +244,21 @@ async function matchesDirectory(pid, root) {
   ]);
   return owner.split("\n").includes("n" + root);
 }
+// Persist a local digest only. Kernel start ticks reset at boot, and
+// distinct PID namespaces can name different listeners with the same PID.
+export function linuxGeneration(boot, ns, start) {
+  if (
+    !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(boot) ||
+    !/^pid:\[[1-9][0-9]*\]$/.test(ns) ||
+    !/^[0-9]+$/.test(start)
+  )
+    throw Error("OWNER_MISMATCH");
+  return (
+    "linux:" +
+    createHash("sha256").update([boot, ns, start].join("/")).digest("hex")
+  );
+}
+
 export async function identity({ root, port, pid, pairedBranch }) {
   const listener = await run("lsof", [
     "-nP",
@@ -276,14 +291,13 @@ export async function identity({ root, port, pid, pairedBranch }) {
     const end = line.lastIndexOf(") ");
     const fields = line.slice(end + 2).split(" ");
     const start = fields[19]; // proc_pid_stat(5), field 22
-    if (
-      !line.startsWith(pid + " (") ||
-      end < 1 ||
-      !/^[RSDTt]$/.test(fields[0]) ||
-      !/^[0-9]+$/.test(start)
-    )
+    if (!line.startsWith(pid + " (") || end < 1 || !/^[RSDTt]$/.test(fields[0]))
       throw Error("OWNER_MISMATCH");
-    return "linux:" + start;
+    return linuxGeneration(
+      readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(),
+      readlinkSync("/proc/" + pid + "/ns/pid"),
+      start,
+    );
   }
   return run("ps", ["-p", String(pid), "-o", "lstart="]);
 }
