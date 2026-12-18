@@ -117,19 +117,18 @@ export function deviceApi(config, signal) {
         body: JSON.stringify(data),
       },
     ).catch(failed);
+    if (request.ok) return request.json().catch(failed);
+    // Report the control decision even if the peer stalls during cleanup.
+    request.body?.cancel().catch(() => {});
     if (request.status === 429) {
       const deadline = retryDeadline(request.headers.get("retry-after"));
-      await request.body?.cancel().catch(() => {});
       throw Object.assign(Error("MANAGED_429"), {
         retryAt: new Date(deadline).toISOString(),
       });
     }
-    if (action === "redeem" && request.status === 503) {
-      request.body?.cancel().catch(() => {});
+    if (action === "redeem" && request.status === 503)
       throw new RedeemUnavailable();
-    }
-    if (!request.ok) throw Error("CONTROL_DENIED");
-    return request.json().catch(failed);
+    throw Error("CONTROL_DENIED");
   };
 }
 export async function authorizeDevice(
