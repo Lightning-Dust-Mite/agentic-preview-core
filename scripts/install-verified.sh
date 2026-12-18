@@ -71,4 +71,18 @@ if "$release"; then
 fi
 tar -xzf preview.tar.gz -C "$tmp/extract"
 cd "$tmp/extract"
+if "$release"; then
+  # Provenance identifies a commit, even if it still declares a development build.
+  node -e '
+    const { lstatSync, readFileSync } = require("node:fs");
+    const file = "preview/package.json";
+    try {
+      if (lstatSync(file).isFile() &&
+          JSON.parse(readFileSync(file, "utf8")).version === process.argv[1])
+        process.exit(0);
+    } catch {}
+    console.error("Release package version must match the tag without its leading v.");
+    process.exit(1);
+  ' "${source_id#v}"
+fi
 ./preview/install.sh
