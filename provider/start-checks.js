@@ -30,8 +30,17 @@ test(
     const root = join(home, ".preview-local");
     const provider = join(root, "cloudflare");
     mkdirSync(provider, { recursive: true, mode: 0o700 });
-    const app = http.createServer().listen(0, "127.0.0.1");
-    await once(app, "listening");
+    // Leave the fixed gateway and readiness ports available to the connector.
+    async function fixtureListener() {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const server = http.createServer().listen(0, "127.0.0.1");
+        await once(server, "listening");
+        if (![48971, 48972].includes(server.address().port)) return server;
+        await new Promise((resolve) => server.close(resolve));
+      }
+      throw Error("Could not allocate a fixture port");
+    }
+    const app = await fixtureListener();
     let child;
     t.after(async () => {
       if (child?.exitCode === null && !child.signalCode) {
@@ -163,16 +172,76 @@ syncBuiltinESMExports();`,
     assert.equal(existsSync(started), false);
     // Only the owner can refresh a restarted app. A stale PID must stop
     // startup before the tunnel launches, without rewriting the service.
+    const unavailable = async (indexes) => {
+      await assert.rejects(run(...args), (error) => {
+        const failure = JSON.parse(error.stdout);
+        assert.equal(failure.error, "START_FAILED");
+        assert.deepEqual(failure.unavailableIndexes, indexes);
+        assert.ok(
+          failure.check.includes(
+            indexes.map((i) => `services[${i}]`).join(", "),
+          ),
+        );
+        assert.match(failure.check, /cloudflare\/connector\.json/);
+        assert.match(failure.check, /provider\/README\.md/);
+        for (const value of [
+          token,
+          home,
+          "workshop",
+          "example.test",
+          "2147483647",
+        ])
+          assert.ok(!(error.stdout + error.stderr).includes(value));
+        return error.code === 1;
+      });
+      unlocked();
+      assert.equal(existsSync(started), false);
+      assert.ok(app.listening);
+    };
+    const [live] = config.services;
+    const stale = async (name, digit) => {
+      const listener = await fixtureListener();
+      t.after(() => listener.close());
+      return {
+        ...live,
+        name,
+        host: name + ".example.invalid",
+        aud: digit.repeat(64),
+        port: listener.address().port,
+        pid: 2147483647,
+      };
+    };
+    const services = [
+      await stale("first", "b"),
+      live,
+      await stale("last", "c"),
+    ];
+    const resources = [
+      state.resources[0],
+      ...services.flatMap(({ name }) =>
+        ["policy", "app"].map((type) => ({
+          type,
+          name: tag + "-" + name,
+          id: randomUUID(),
+        })),
+      ),
+      ...services.map(({ host }) => ({
+        type: "dns",
+        name: host,
+        id: randomUUID(),
+      })),
+    ];
+    json(journal, { ...state, resources });
+    json(connector, { ...config, services });
+    await unavailable([0, 2]);
+    assert.deepEqual(
+      JSON.parse(readFileSync(connector, "utf8")).services,
+      services,
+    );
+    json(journal, state);
     config.services[0].pid = 2147483647;
     json(connector, config);
-    await assert.rejects(run(...args), (error) => {
-      const failure = JSON.parse(error.stdout);
-      assert.equal(failure.error, "START_FAILED");
-      assert.match(failure.check, /cloudflare\/connector\.json/);
-      assert.match(failure.check, /provider\/README\.md/);
-      return error.code === 1;
-    });
-    assert.equal(existsSync(started), false);
+    await unavailable([0]);
     assert.deepEqual(JSON.parse(readFileSync(connector, "utf8")), config);
     config.services[0].pid = process.pid;
     json(connector, config);
