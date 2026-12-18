@@ -38,7 +38,11 @@ test ! -e .npmrc
 echo ok > "$FIXTURE/result"
 SH
 chmod +x "$tmp/preview/install.sh"
-tar -C "$tmp" -czf "$tmp/fixture.tar.gz" preview
+archive_version() {
+  printf '{"version":"%s"}\n' "$1" > "$tmp/preview/package.json"
+  tar -C "$tmp" -czf "$tmp/fixture.tar.gz" preview
+  pin=$(shasum -a 256 "$tmp/fixture.tar.gz" | awk '{print $1}')
+}
 cat > "$tmp/gh" <<'SH'
 #!/bin/sh
 set -eu
@@ -102,6 +106,7 @@ SH
 chmod +x "$tmp/gh"
 export PATH="$tmp:$PATH" FIXTURE="$tmp"
 export sha=abcdefabcdefabcdefabcdefabcdefabcdefabcd
+archive_version 0.1.0-dev
 MODE=extra bash scripts/install-verified.sh 11 "$sha"
 test "$(cat "$tmp/result")" = ok
 rm "$tmp/result"
@@ -109,7 +114,7 @@ for mode in archive-link digest-link bad-digest rejected; do
   if MODE="$mode" bash scripts/install-verified.sh 11 "$sha"; then exit 1; fi
   test ! -e "$tmp/result"
 done
-pin=$(shasum -a 256 "$tmp/fixture.tar.gz" | awk '{print $1}')
+archive_version 0.1.0
 for mode in immutable mutable annotated; do
   MODE="$mode" bash scripts/install-verified.sh v0.1.0 "$sha" "$pin"
   test "$(cat "$tmp/result")" = ok
@@ -127,3 +132,12 @@ done
 if MODE=immutable bash scripts/install-verified.sh v0.1.0 "$sha"; then exit 1; fi
 if MODE=immutable bash scripts/install-verified.sh v0.1.0 "$sha" "$(printf '%064d' 0)"; then exit 1; fi
 test ! -e "$tmp/result"
+for version in 0.1.0-dev 0.1.1; do
+  archive_version "$version"
+  if MODE=immutable bash scripts/install-verified.sh v0.1.0 "$sha" "$pin" 2>"$tmp/error"; then
+    echo "Installed $version under tag v0.1.0" >&2
+    exit 1
+  fi
+  test ! -e "$tmp/result"
+  grep -Fq 'package version' "$tmp/error"
+done
