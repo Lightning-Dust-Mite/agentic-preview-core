@@ -66,7 +66,8 @@ test(
     };
     const journal = join(provider, "journal.json");
     json(journal, state);
-    json(join(provider, "connector.json"), {
+    const connector = join(provider, "connector.json");
+    const config = {
       team: "test",
       services: [
         {
@@ -80,7 +81,8 @@ test(
           seconds: 60,
         },
       ],
-    });
+    };
+    json(connector, config);
     // Intercept the fixture binary read and retain only the CLI’s own fork handle.
     // The monitor copies, executes, verifies and stops a real isolated child.
     const binary = "/usr/bin/cloudflared";
@@ -159,6 +161,21 @@ syncBuiltinESMExports();`,
     await denied();
     json(journal, state);
     assert.equal(existsSync(started), false);
+    // Only the owner can refresh a restarted app. A stale PID must stop
+    // startup before the tunnel launches, without rewriting the service.
+    config.services[0].pid = 2147483647;
+    json(connector, config);
+    await assert.rejects(run(...args), (error) => {
+      const failure = JSON.parse(error.stdout);
+      assert.equal(failure.error, "START_FAILED");
+      assert.match(failure.check, /cloudflare\/connector\.json/);
+      assert.match(failure.check, /provider\/README\.md/);
+      return error.code === 1;
+    });
+    assert.equal(existsSync(started), false);
+    assert.deepEqual(JSON.parse(readFileSync(connector, "utf8")), config);
+    config.services[0].pid = process.pid;
+    json(connector, config);
     await denied();
     assert.ok(existsSync(started));
     unlinkSync(started);

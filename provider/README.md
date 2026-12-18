@@ -83,6 +83,15 @@ The command checks the private files and launches a private copy of the pinned e
 
 From the authorized checkout, use `preview publish NAME` and verify the resulting URL in an authorized remote browser. Verify denial in an unrelated session as well. A successful setup does not establish remote health.
 
+### When an app restarts
+
+`preview start` reads `~/.preview-local/cloudflare/connector.json`. Editing `cloudflare.json` alone cannot refresh a running service. Keep that original setup file for rollback. Do not rerun `apply` for a PID change.
+
+1. In the owner terminal, stop the connector with Ctrl-C if it is running. This stops every route on this device. Wait for tunnel shutdown before editing.
+2. Independently confirm the same approved app, owner, working directory and loopback port. Use the app server's new PID. If you cannot verify the process, leave the connector stopped.
+3. In a private editor, change only the matching live service's `pid` in `~/.preview-local/cloudflare/connector.json`. Preserve file mode 0600. Leave all other settings, credentials and journal entries intact.
+4. Run `preview start`. Routes start stopped. From the authorized checkout, run `preview get NAME` and confirm `stopped`. Revoke stale Access sessions before republishing an approved preview.
+
 ## Stop or dismantle
 
 Use `preview stop NAME` for a single route. For a complete device teardown stop every authorized route and use Ctrl-C in the owner terminal. The connector signals only its own tunnel child. If shutdown is interrupted or reports TUNNEL_EXIT_UNCONFIRMED, check for that child before restarting. Confirm cloudflared disconnected before running the command below. It disables ingress, removes journaled DNS, [revokes application sessions](https://developers.cloudflare.com/api/zero-trust/access/applications/methods/revoke-tokens/), removes apps, unused policies and tunnel, and removes generated credentials after success. The owner retains control of the separate API token and must retire it when done.
