@@ -49,7 +49,7 @@ const pick = (headers, keys) =>
   );
 // Only sockets already connected before a check begins can share that
 // observation. Never reuse an in-flight or completed ownership decision.
-export function connectedChecks() {
+export function connectedChecks({ serialize = false } = {}) {
   const pending = new WeakMap();
   function accepted(result, port) {
     return result.then(
@@ -58,26 +58,39 @@ export function connectedChecks() {
   }
   return (route, epoch, localPort) => {
     const waiting = pending.get(route);
-    if (waiting && waiting.epoch === epoch) {
+    const same = waiting && waiting.epoch === epoch;
+    if (same && !waiting.running) {
+      // Disconnected sockets can leave the active set before observation.
+      if (waiting.peers.length >= 32) return Promise.resolve(false);
       waiting.peers.push(localPort);
       return accepted(waiting.result, localPort);
     }
     const batch = { epoch, peers: [localPort] };
     pending.set(route, batch);
-    batch.result = delay(5)
+    // A Linux listener check starts external helpers. While one runs,
+    // gather newly connected sockets for the NEXT check. Only wait for
+    // completion. No peer can inherit the previous ownership result.
+    const ready =
+      serialize && same ? Promise.all([delay(5), waiting.result]) : delay(5);
+    batch.result = ready
       .then(() => {
         if (pending.get(route) !== batch) return false;
-        pending.delete(route);
+        batch.running = true;
         return (
           epoch === route.epoch() && route.active() && route.owned(batch.peers)
         );
       })
-      .catch(() => false);
+      .catch(() => false)
+      .finally(() => {
+        if (pending.get(route) === batch) pending.delete(route);
+      });
     return accepted(batch.result, localPort);
   };
 }
 export function gateway(routes, verify, managed) {
-  const checkConnected = connectedChecks();
+  const checkConnected = connectedChecks({
+    serialize: process.platform === "linux",
+  });
   async function serve(req, res) {
     const reject = (code) => {
       if (res.headersSent) return res.destroy();
