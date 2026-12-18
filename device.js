@@ -405,12 +405,18 @@ function stillActive(record) {
 
 // Redemption and the connected socket ownership check can both outlive a
 // local cleanup. Check this exact generation again before forwarding bytes.
-export function managedGrant(grant, record, deadline) {
-  const until = Math.min(grant.until, deadline());
-  const current = () =>
-    deadline() >= until && stillActive(record) && Date.now() < until;
-  if (!current()) throw Error("UNROUTED");
-  return { ...grant, until, current };
+export function managedDelivery(record) {
+  const reader = journal.deliveryReader(record);
+  return {
+    close: reader.close,
+    grant(grant, deadline) {
+      const until = Math.min(grant.until, deadline());
+      const current = () =>
+        deadline() >= until && reader.active() && Date.now() < until;
+      if (!current()) throw Error("UNROUTED");
+      return { ...grant, until, current };
+    },
+  };
 }
 
 export async function managed(path) {
@@ -433,6 +439,7 @@ export async function managed(path) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   checkDir(directory);
   let record,
+    delivery,
     versioned = false,
     opening = false,
     watch,
@@ -462,7 +469,7 @@ export async function managed(path) {
     if (Date.now() < redeemAfter) throw Error("CONTROL_DENIED");
     try {
       const grant = await authorizeDevice(cfg, pub, key, call, token, req);
-      return managedGrant(grant, record, () => Math.min(limit, deadline()));
+      return delivery.grant(grant, () => Math.min(limit, deadline()));
     } catch (error) {
       if (error.message === "MANAGED_429") {
         redeemAfter = Math.max(redeemAfter, Date.parse(error.retryAt));
@@ -523,6 +530,7 @@ export async function managed(path) {
     }
     if (cancelled) throw Error("CANCELLED");
     if (generation !== (await identity(s))) throw Error("OWNER_CHANGED");
+    delivery = managedDelivery(record);
     route = await register({ ...s, host, reviewers: ["device"] });
     if (cfg.tunnel) {
       opening = true;
@@ -600,6 +608,11 @@ export async function managed(path) {
   }
   async function cleanup() {
     ready = false;
+    try {
+      delivery?.close();
+    } catch {
+      /* Keep revocation and cleanup running. */
+    }
     clearTimeout(timer);
     clearTimeout(expiryTimer);
     clearInterval(watch);
