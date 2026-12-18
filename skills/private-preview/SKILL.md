@@ -3,7 +3,7 @@ name: private-preview
 description: Inspect, publish, refresh or stop an explicitly authorized frontend in the current worktree using PeekFinch’s preview MCP tools or the preview CLI.
 ---
 
-Run preview_list or `preview list` at the worktree root. Use only a service authorized for the requested work. Ask for the name if ambiguous. If none is configured, use `preview --help` to point the operator to `owner.selfHostedGuide`. Explain the one-time owner task of choosing the app and reviewers, checking the plan, approving setup and starting the connector. Ask for only a non-sensitive error code if setup fails. Leave all provider commands and private settings to the operator. Once the connector is ready, list authorized services again. Never scan ports, change Access or DNS, read credentials, start a tunnel or add a service.
+Run preview_list or `preview list` at the worktree root. Use only a service authorized for the requested work. Ask for the name if ambiguous. On NO_CONNECTOR_FOR_WORKTREE, confirm the worktree root with the operator. For first-time self-hosted setup, direct the operator to `~/.local/share/preview/provider/README.md`. No shell access is needed to give these instructions. Explain the one-time owner task of choosing the app and reviewers, checking the plan, approving setup and starting the connector. Ask for only a non-sensitive error code if setup fails. Leave all provider commands and private settings to the operator. Once the connector is ready, list authorized services again. Never scan ports, change Access or DNS, read credentials, start a tunnel or add a service.
 
 For a local-only check use preview_check on a named authorized self-hosted app. Do not publish or promote it. The application is borrowed and must stay running.
 

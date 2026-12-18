@@ -18,8 +18,36 @@ if [[ $(uname -s) = Darwin ]]; then
 fi
 test -s "$HOME/.local/share/preview/LICENSE"
 test -s "$HOME/.local/share/preview/provider/start.js"
-test -s "$HOME/.local/share/preview/skills/private-preview/SKILL.md"
-printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1"}}}' | "$bin" mcp | grep -q '"serverInfo"'
+(
+  cd "$HOME/.local/share/preview"
+  node --input-type=module - "$bin" <<'NODE'
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+
+const command = process.argv[2];
+const help = JSON.parse(execFileSync(command, ["--help"]));
+const guide = help.owner.selfHostedGuide;
+assert.equal(guide, "~/.local/share/preview/provider/README.md");
+assert.ok(readFileSync("provider/README.md", "utf8").length);
+const client = new Client({ name: "probe", version: "1" });
+try {
+  await client.connect(new StdioClientTransport({ command, args: ["mcp"] }));
+  assert.equal(client.getServerVersion().name, "local-preview");
+  const { tools } = await client.listTools();
+  for (const name of ["preview_list", "preview_setup", "preview_doctor"]) {
+    const tool = tools.find((t) => t.name === name);
+    assert.ok(tool?.description.includes(guide), name);
+  }
+  const skill = readFileSync("skills/private-preview/SKILL.md", "utf8");
+  assert.ok(skill.includes(guide));
+} finally {
+  await client.close();
+}
+NODE
+)
 if ./install.sh; then exit 1; fi
 ./uninstall.sh
 test ! -L "$bin"
