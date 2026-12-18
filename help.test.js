@@ -68,8 +68,17 @@ test("help is deterministic and separates owner setup from worktree actions", ()
   ]);
 });
 
-test("help accepts no extra arguments or owner commands", () => {
-  for (const arg of ["help", "-h", "--help", "unknown"]) {
+test("version reports the installed package version offline", () => {
+  const { version } = JSON.parse(
+    readFileSync(join(import.meta.dirname, "package.json"), "utf8"),
+  );
+  const result = run("--version");
+  assert.equal(result.status, 0);
+  assert.deepEqual(JSON.parse(result.output), { version });
+});
+
+test("help and version accept no extra arguments or owner commands", () => {
+  for (const arg of ["help", "-h", "--help", "--version", "unknown"]) {
     const result = run(arg, "extra");
     assert.equal(result.status, 1);
     assert.equal(JSON.parse(result.output).error, "INVALID_ARGUMENT");

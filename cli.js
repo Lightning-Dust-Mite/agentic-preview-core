@@ -5,6 +5,7 @@ import * as journal from "./lifecycle.js";
 import { mkdirSync, lstatSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
 import { z } from "zod";
+import manifest from "./package.json" with { type: "json" };
 import {
   checkDir,
   config,
@@ -294,7 +295,10 @@ async function mcp() {
   const { McpServer } = await import("@modelcontextprotocol/sdk/server/mcp.js");
   const { StdioServerTransport } =
     await import("@modelcontextprotocol/sdk/server/stdio.js");
-  const server = new McpServer({ name: "local-preview", version: "0.1.0-dev" });
+  const server = new McpServer({
+    name: "local-preview",
+    version: manifest.version,
+  });
   for (const op of [...operations, ...Object.keys(offline)]) {
     const discovery = ["setup", "doctor", "list"].includes(op);
     server.registerTool(
@@ -329,6 +333,8 @@ try {
   if (socketIssue && ["start", "serve", "managed", "pair"].includes(op)) {
     out(socketIssue);
     process.exitCode = 1;
+  } else if (op === "--version" && name === undefined) {
+    out({ version: manifest.version });
   } else if (["--help", "-h", "help"].includes(op) && name === undefined) {
     out({
       owner: {
