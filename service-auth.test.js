@@ -183,3 +183,42 @@ test("managed redemption distinguishes unavailable control from denied access wi
   );
   assert.equal(calls, 6);
 });
+
+for (const status of [403, 429]) {
+  test(`device API cancels an unread ${status} body without delaying the error`, async (t) => {
+    const api = deviceApi(cfg, new AbortController().signal);
+    const retry = new Date(Date.now() + 60000).toUTCString();
+    let cancellations = 0;
+    const cleanup = Promise.withResolvers();
+    const body = new ReadableStream({
+      cancel() {
+        cancellations++;
+        return cleanup.promise;
+      },
+    });
+    const fetch = t.mock.method(
+      globalThis,
+      "fetch",
+      async () =>
+        new Response(body, { status, headers: { "retry-after": retry } }),
+    );
+    const outcome = api("heartbeat", {}).catch((error) => error);
+    try {
+      const error = await Promise.race([
+        outcome,
+        new Promise((resolve) => setImmediate(resolve, null)),
+      ]);
+      assert.equal(cancellations, 1);
+      assert.equal(fetch.mock.callCount(), 1);
+      assert.ok(error, "control error must not wait for stream cleanup");
+      assert.equal(
+        error.message,
+        status === 429 ? "MANAGED_429" : "CONTROL_DENIED",
+      );
+      if (status === 429)
+        assert.equal(error.retryAt, new Date(retry).toISOString());
+    } finally {
+      cleanup.resolve();
+    }
+  });
+}
