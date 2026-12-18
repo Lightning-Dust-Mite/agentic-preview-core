@@ -310,3 +310,44 @@ test("GitHub App job rejects foreign events and rechecks token scope before each
   assert.equal(calls.length, 17);
   assert.equal(reconciled, 4);
 });
+
+test("verified webhook cleanup retires only its own receiver after replying", async (t) => {
+  const other = await listen({ ...binding, number: 3 }, () => ({}));
+  t.after(() => other.close());
+  const server = await listen(binding, () => ({ cleanup: "verified" }));
+  t.after(() => server.close());
+  assert.equal(await send(server), 204);
+  assert.equal(server.address(), null);
+  assert.equal(other.listening, true);
+});
+
+test("poll and webhook share one reconciliation slot and retry pending cleanup", async (t) => {
+  const scheduled = [];
+  const release = Promise.withResolvers();
+  let calls = 0;
+  const server = await listen(
+    binding,
+    async () => {
+      if (++calls === 1) {
+        await release.promise;
+        return { cleanup: "pending" };
+      }
+      return { cleanup: "verified" };
+    },
+    (next) => scheduled.push(next),
+  );
+  t.after(() => {
+    release.resolve();
+    server.close();
+  });
+  assert.equal(scheduled.length, 1);
+  const polling = scheduled.shift()();
+  assert.equal(await send(server), 503);
+  assert.equal(calls, 1);
+  release.resolve();
+  await polling;
+  assert.equal(server.listening, true);
+  assert.equal(await send(server), 204);
+  assert.equal(server.address(), null);
+  assert.equal(calls, 2);
+});

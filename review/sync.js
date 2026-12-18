@@ -325,9 +325,24 @@ export async function transaction(db, c, digest, run) {
 
 // Each listener has one immutable owner binding. A trusted local forwarder
 // supplies raw bytes only. Never return provider data or error text over HTTP.
-export async function listen(c, deliver) {
+export async function listen(c, deliver, schedule) {
   signingKey(c);
   let busy = false;
+  async function run(digest) {
+    requireRule(!busy && server.listening, "RECEIVER_BUSY");
+    busy = true;
+    try {
+      const result = await deliver(digest);
+      if (result?.cleanup === "verified") server.close();
+      return result;
+    } catch (error) {
+      if (error?.message === "STALE_GENERATION") server.close();
+      throw error;
+    } finally {
+      busy = false;
+    }
+  }
+
   const server = createServer(
     {
       maxHeaderSize: 16384,
@@ -374,15 +389,11 @@ export async function listen(c, deliver) {
       } catch {
         return reply(403);
       }
-      if (busy) return reply(503);
-      busy = true;
       try {
-        await deliver(digest);
+        await run(digest);
         reply(204);
       } catch (error) {
         reply(error?.message === "REPLAY" ? 204 : 503);
-      } finally {
-        busy = false;
       }
     },
   );
@@ -394,6 +405,7 @@ export async function listen(c, deliver) {
   );
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
+  server.once("close", poll(run, schedule));
   return server;
 }
 
@@ -460,7 +472,6 @@ async function main() {
   };
   if (mode === "listen") {
     const server = await listen(c, deliver);
-    server.once("close", poll(deliver));
     return { url: "http://127.0.0.1:" + server.address().port + "/hook" };
   }
   let digest;

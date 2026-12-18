@@ -19,7 +19,7 @@ process.env.HOME = home;
 test.after(() => rmSync(home, { recursive: true, force: true }));
 const journal = await import("../lifecycle.js");
 const { register } = await import("../registry.js");
-const { poll, reconcile } = await import("./sync.js");
+const { listen, reconcile } = await import("./sync.js");
 const { provider } = await import("./provider.js");
 
 for (const platform of ["github", "gitlab"])
@@ -232,13 +232,28 @@ for (const platform of ["github", "gitlab"])
       const stopping = await publish();
       const scheduled = [];
       onList = () => stopping.route.stop();
-      poll(stopping.sync, (next) => scheduled.push(next));
+      async function receive(review) {
+        const secret =
+          platform === "github"
+            ? randomBytes(32).toString("hex")
+            : "whsec_" + randomBytes(32).toString("base64");
+        const server = await listen(
+          { ...review.config, installationId: 47, secret },
+          () => review.sync(),
+          (next) => scheduled.push(next),
+        );
+        t.after(() => server.close());
+        return server;
+      }
+      const receiver = await receive(stopping);
       await scheduled.shift()();
       onList = undefined;
       assert.equal(journal.observe(stopping.config).cleanup, "pending");
       assert.ok(note.body.includes(stopping.config.url));
+      assert.equal(receiver.listening, true);
       assert.equal(scheduled.length, 1);
       await scheduled.shift()();
+      assert.equal(receiver.address(), null);
       assert.equal(scheduled.length, 0);
       assert.equal(journal.observe(stopping.config).cleanup, "verified");
       assert.ok(!note.body.includes(stopping.config.url));
@@ -293,8 +308,9 @@ for (const platform of ["github", "gitlab"])
       const second = await publish();
       closed = true;
       await assert.rejects(first.sync(), /STALE_GENERATION/);
-      poll(first.sync, (next) => scheduled.push(next));
+      const stale = await receive(first);
       await scheduled.shift()();
+      assert.equal(stale.address(), null);
       assert.equal(scheduled.length, 0);
       assert.ok(second.route.active());
       assert.ok(note.body.includes(head));
