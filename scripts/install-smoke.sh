@@ -12,6 +12,18 @@ node -v
 time ./install.sh
 bin="$HOME/.local/bin/preview"
 test -x "$bin"
+# Follow the installed guide from a fresh terminal outside the checkout.
+(
+  cd "$HOME"
+  grep -Fxq 'export PATH="$HOME/.local/bin:$PATH"' .local/share/preview/provider/README.md
+  mkdir tools
+  ln -s "$(command -v node)" tools/node
+  export PATH="$HOME/tools"
+  if command -v preview; then exit 1; fi
+  export PATH="$HOME/.local/bin:$PATH"
+  test "$(command -v preview)" = "$bin"
+  preview --version
+)
 if [[ $(uname -s) = Darwin ]]; then
   test -x "$HOME/.local/share/preview/darwin-owner"
   result=$("$HOME/.local/share/preview/darwin-owner" --self-check)

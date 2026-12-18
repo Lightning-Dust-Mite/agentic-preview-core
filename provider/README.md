@@ -2,6 +2,13 @@
 
 Use only an isolated, owner-approved Cloudflare test account and unused domain. This helper is independent of the managed product. Verify Access, TLS, browser behavior and cleanup on your own test resources. Do not deploy to production.
 
+After installation, run these commands in each terminal where you use the CLI. Check that the printed path is `$HOME/.local/bin/preview` before continuing.
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+command -v preview
+```
+
 ## One-time authorization
 
 Use an active zone with a separate registrable domain from account-management pages, a configured Zero Trust team, trusted email identity provider and available seats and tunnel capacity. Use unique, single-label hostnames reserved for these previews. Check provider pricing, conflicts and DNS wildcard coverage before applying. Never put customer data, other services, or account management cookies on this zone.
@@ -92,7 +99,7 @@ preview start
 
 The command checks the private files and launches a private copy of the pinned executable. The temporary directory must allow execution. No Cloudflare API token or managed account is needed to start. A connected result confirms local tunnel readiness only. Publishing stays disabled during startup. Losing tunnel readiness or the supervised child stops the connector and active routes. Check the app identity, binary pin and assigned ports before retrying. The standalone `preview serve "$HOME/.preview-local/cloudflare/connector.json"` command still runs the local connector without supervising any tunnel.
 
-From the authorized checkout, use `preview publish NAME` and verify the resulting URL in an authorized remote browser. Verify denial in an unrelated session as well. A successful setup does not establish remote health.
+Leave the connector running. In a second terminal, repeat the PATH check above and change to the approved app’s working directory. Use `preview list` to find its name, then `preview publish NAME`. Verify the resulting URL in an authorized remote browser. Verify denial in an unrelated session as well. A successful setup does not establish remote health.
 
 ### When an app restarts
 
