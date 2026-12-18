@@ -414,17 +414,25 @@ try {
     out(result);
     if (result.error) process.exitCode = 1;
   } else if (op === "pair") {
-    try {
-      if (rest.length !== 2) throw Error();
-      out(await (await import("./provider/pair.js")).pair(name, ...rest));
-    } catch {
+    if (rest.length !== 2 || !id.safeParse(rest[0]).success) {
       out({
         error: "PAIRING_FAILED",
+        reason: "PAIR_USAGE",
         check:
-          "Use an owner terminal at the Git root. Check host, service name, single loopback PID, private transport pin, device settings and existing device file.",
+          "Use preview pair HOST NAME PID. Choose a short alias such as packing-list. Start with a lowercase letter and use up to 40 lowercase letters, digits or hyphens.",
       });
       process.exitCode = 1;
-    }
+    } else
+      try {
+        out(await (await import("./provider/pair.js")).pair(name, ...rest));
+      } catch {
+        out({
+          error: "PAIRING_FAILED",
+          check:
+            "Use an owner terminal at the Git root. Check host, service name, single loopback PID, private transport pin, device settings and existing device file.",
+        });
+        process.exitCode = 1;
+      }
   } else if (op === "managed" && name && !rest.length)
     await (await import("./device.js")).managed(name);
   else if (op === "serve") await serve(name);

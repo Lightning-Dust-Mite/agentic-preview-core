@@ -78,3 +78,21 @@ test("help accepts no extra arguments or owner commands", () => {
   assert.equal(owner.status, 1);
   assert.equal(JSON.parse(owner.output).error, "OWNER_REQUIRED");
 });
+
+test("pair explains service aliases before asking for any device settings", () => {
+  for (const args of [
+    ["Packing List"],
+    ["Packing", "List"],
+    ["PeekFinch"],
+    ["service".repeat(6)],
+  ]) {
+    const result = run("pair", "owner.example", ...args, "1234");
+    assert.equal(result.status, 1);
+    const failure = JSON.parse(result.output);
+    assert.equal(failure.error, "PAIRING_FAILED");
+    assert.match(failure.check, /packing-list/);
+    assert.match(failure.check, /lowercase/);
+    assert.match(failure.check, /40/);
+    for (const input of args) assert.ok(!result.output.includes(input));
+  }
+});

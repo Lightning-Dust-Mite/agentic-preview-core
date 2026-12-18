@@ -156,10 +156,10 @@ For a matching browser error, serve scripts and images as same-origin files. Loa
 
 ## Managed connector integration tests
 
-An operator can prepare the file without choosing a port or editing device JSON. Use a trusted terminal at the Git worktree root, on a named branch. First install and pin cloudflared in the private [transport settings](provider/README.md). Use a clean owner shell without recording or clipboard history. From the dashboard, create a device token. Independently confirm the management hostname. Replace the sample hostname, name and PID below with your own. Use the actual application PID, excluding any package manager wrapper.
+An operator can prepare the file without choosing a port or editing device JSON. Use a trusted terminal at the Git worktree root, on a named branch. First install and pin cloudflared in the private [transport settings](provider/README.md). Use a clean owner shell without recording or clipboard history. From the dashboard, create a device token. Independently confirm the management hostname. Replace the sample hostname and PID below. Choose a short alias for the app, such as `packing-list` for Packing List. Start with a lowercase letter and use up to 40 lowercase letters, digits or hyphens. Use the actual application PID, excluding any package manager wrapper.
 
 ```sh
-preview pair control.example.test workshop 12345
+preview pair control.example.test packing-list 12345
 preview managed "$HOME/.preview-local/device.json"
 ```
 
