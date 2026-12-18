@@ -448,6 +448,12 @@ try {
         ? error.message
         : "STOP_UNCONFIRMED",
     });
+  else if (op === "start" && error.message === "SERVICE_OFFLINE")
+    out({
+      error: "START_FAILED",
+      check:
+        "Verify each service in ~/.preview-local/cloudflare/connector.json. If an app restarted, follow the PID instructions in ~/.local/share/preview/provider/README.md.",
+    });
   else
     out({
       error: "START_FAILED",
