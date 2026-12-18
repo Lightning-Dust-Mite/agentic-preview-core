@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -37,6 +38,19 @@ test("help is deterministic and separates owner setup from worktree actions", ()
     "~/.local/share/preview/provider/README.md",
   );
   assert.equal(owner.start, "preview start");
+  const { skill, codex, claudeCode } = owner.agentSetup;
+  assert.equal(skill, "~/.local/share/preview/skills/private-preview/SKILL.md");
+  assert.equal(
+    codex,
+    'codex mcp add preview -- "$HOME/.local/bin/preview" mcp',
+  );
+  assert.equal(
+    claudeCode,
+    'claude mcp add --scope local preview -- "$HOME/.local/bin/preview" mcp',
+  );
+  const readme = readFileSync(join(import.meta.dirname, "README.md"), "utf8");
+  for (const text of [skill, codex, claudeCode])
+    assert.ok(readme.includes(text));
   assert.equal(worktree.mcp, "preview mcp");
   assert.deepEqual(worktree.live, [
     "preview list",

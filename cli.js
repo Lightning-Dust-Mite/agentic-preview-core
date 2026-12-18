@@ -335,6 +335,14 @@ try {
         selfHostedGuide,
         setup:
           "In a trusted owner terminal, follow the Cloudflare guide. Start with a plan, authorize the app and reviewers, then keep the connector running.",
+        agentSetup: {
+          instructions:
+            "Load the installed skill in your client. From the authorized worktree root, choose one command only if preview is not already registered. Codex registers it for your user. Claude Code registers it locally for this project.",
+          skill: "~/.local/share/preview/skills/private-preview/SKILL.md",
+          codex: 'codex mcp add preview -- "$HOME/.local/bin/preview" mcp',
+          claudeCode:
+            'claude mcp add --scope local preview -- "$HOME/.local/bin/preview" mcp',
+        },
         start: "preview start",
         localOnly: "preview local NAME PID",
         recovery: [

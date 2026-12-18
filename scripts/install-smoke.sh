@@ -41,7 +41,9 @@ try {
     const tool = tools.find((t) => t.name === name);
     assert.ok(tool?.description.includes(guide), name);
   }
-  const skill = readFileSync("skills/private-preview/SKILL.md", "utf8");
+  const skillPath = help.owner.agentSetup.skill;
+  assert.equal(skillPath, "~/.local/share/preview/skills/private-preview/SKILL.md");
+  const skill = readFileSync(process.env.HOME + skillPath.slice(1), "utf8");
   assert.ok(skill.includes(guide));
 } finally {
   await client.close();

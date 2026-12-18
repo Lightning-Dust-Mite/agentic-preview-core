@@ -86,11 +86,11 @@ Update keeps the same active URL and expiry. Share returns that URL with existin
 
 ## Agent setup
 
-Load the installed `~/.local/share/preview/skills/private-preview/SKILL.md` in your selected client. The installer does not configure your client. Register the stdio server from the authorized root. Use one of these commands with the preview binary on PATH.
+Load the installed `~/.local/share/preview/skills/private-preview/SKILL.md` in your selected client. The installer does not configure your client. Run `preview --help` to find these instructions after installation. If `preview` is already registered, check the existing entry before making changes. Otherwise, run one command from the authorized worktree root. Codex registers the server for your user. Claude Code registers it locally for this project.
 
 ```sh
-codex mcp add preview -- preview mcp
-claude mcp add --scope local preview -- preview mcp
+codex mcp add preview -- "$HOME/.local/bin/preview" mcp
+claude mcp add --scope local preview -- "$HOME/.local/bin/preview" mcp
 ```
 
 Ask Codex or Claude Code to “List approved previews in this worktree. If workshop is authorized, publish it and report its URL, expiry and remote health. Wait until I finish reviewing before stopping it.” Approve only the necessary local tool calls. A sandbox may block the connector socket. Do not weaken sandbox permissions or grant a general shell to work around that. The tools have no API to add a host, port, reviewer, worktree or credential.
