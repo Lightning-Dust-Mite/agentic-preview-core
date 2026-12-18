@@ -64,11 +64,6 @@ export function client(token, send = fetch) {
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    if (response.status === 429) {
-      const retryAt = retryDeadline(response.headers.get("retry-after"));
-      await response.body?.cancel().catch(() => {});
-      throw throttled(retryAt);
-    }
     if (
       response.status === 404 &&
       method === "GET" &&
@@ -84,7 +79,13 @@ export function client(token, send = fetch) {
       )
         return null;
     }
-    check(response.ok, "CLOUDFLARE_" + response.status);
+    if (!response.ok) {
+      // A stalled cancellation must not delay recording the retry deadline.
+      if (!response.bodyUsed) response.body?.cancel().catch(() => {});
+      if (response.status === 429)
+        throw throttled(retryDeadline(response.headers.get("retry-after")));
+      throw Error("CLOUDFLARE_" + response.status);
+    }
     const data = await response.json();
     check(
       data?.success === true &&
