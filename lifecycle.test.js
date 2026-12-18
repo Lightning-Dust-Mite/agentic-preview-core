@@ -210,6 +210,7 @@ test("managed startup reaches heartbeat, refuses a duplicate and cleans up after
       remoteHealth: "unverified",
     });
     assert.deepEqual(await run(["list"]), { services: [info] });
+    assert.deepEqual(await run(["doctor"]), { services: [info] });
     assert.deepEqual(await run(["list"], dir), {
       error: "NO_CONNECTOR_FOR_WORKTREE",
     });
@@ -429,6 +430,18 @@ test("suspended review follows durable withdrawal across named CLI and MCP calls
     url,
     lifecycle: { id, generation },
   } = await run("publish", name);
+  const diagnosis = await run("doctor");
+  assert.equal(diagnosis.services[0].state, "published");
+  assert.equal(diagnosis.services[0].remoteHealth, "unverified");
+  const { browserPolicy } = diagnosis;
+  assert.equal(browserPolicy.inlineScripts, false);
+  assert.equal(browserPolicy.dataImages, false);
+  assert.match(browserPolicy.contentSecurityPolicy, /^default-src 'self';/);
+  assert.match(browserPolicy.nextAction, /same-origin/);
+  const mcpDiagnosis = await tool("doctor");
+  assert.deepEqual(mcpDiagnosis.browserPolicy, browserPolicy);
+  assert.equal(mcpDiagnosis.services[0].lifecycle.generation, generation);
+  assert.equal((await run("list")).browserPolicy, undefined);
   const key = {
     root,
     name,

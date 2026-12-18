@@ -5,6 +5,14 @@ import http from "node:http";
 import net from "node:net";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { once } from "node:events";
+export const browserPolicy = Object.freeze({
+  contentSecurityPolicy:
+    "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-src 'none'; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; worker-src 'none'; base-uri 'self'; form-action 'self'",
+  inlineScripts: false,
+  dataImages: false,
+  nextAction:
+    "If the browser reports a policy violation, move inline JavaScript and data URL images to same-origin files and reload the preview.",
+});
 export function access(team, keys) {
   const issuer = "https://" + team + ".cloudflareaccess.com";
   keys ??= createRemoteJWKSet(new URL(issuer + "/cdn-cgi/access/certs"));
@@ -164,7 +172,7 @@ export function gateway(routes, verify, managed) {
     res.setHeader("referrer-policy", "no-referrer");
     res.setHeader(
       "content-security-policy",
-      "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-src 'none'; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; worker-src 'none'; base-uri 'self'; form-action 'self'",
+      browserPolicy.contentSecurityPolicy,
     );
     res.setHeader("connection", "close");
     if (route.render) return route.render(req, res);
