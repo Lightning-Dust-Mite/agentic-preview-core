@@ -129,7 +129,11 @@ cp.fork=(...args)=>{
  return owner;
 };
 const read=fs.readFileSync;
-fs.readFileSync=(path,...args)=>path===${JSON.stringify(binary)}?Buffer.from(${JSON.stringify(script)}):read(path,...args);
+fs.readFileSync=(path,...args)=>{
+ if(path!==${JSON.stringify(binary)})return read(path,...args);
+ if(read(${JSON.stringify(marker)},"utf8")==="unreadable")throw Error("private-path");
+ return Buffer.from(${JSON.stringify(script)});
+};
 syncBuiltinESMExports();`,
     );
     const pin = {
@@ -152,10 +156,37 @@ syncBuiltinESMExports();`,
       unlocked();
     };
     write(marker, "early");
-    json(settings, { ...pin, sha256: "0".repeat(64) });
-    await denied();
+    const transportDenied = async (reason, hint) => {
+      await assert.rejects(run(...args), (e) => {
+        assert.equal(e.code, 1);
+        const failure = JSON.parse(e.stdout);
+        assert.equal(failure.error, "START_FAILED");
+        assert.equal(failure.reason, reason);
+        assert.match(failure.check, hint);
+        assert.match(failure.check, /provider\/README\.md/);
+        for (const value of [token, home, pin.sha256, "private-path"])
+          assert.ok(!(e.stdout + e.stderr).includes(value));
+        return true;
+      });
+      unlocked();
+      assert.equal(existsSync(started), false);
+    };
+    await transportDenied("TRANSPORT_MISSING", /transport\.json/);
+    write(settings, '{"private-path":');
+    await transportDenied("TRANSPORT_INVALID", /JSON/);
     json(settings, { ...pin, extra: true });
-    await denied();
+    await transportDenied("TRANSPORT_INVALID", /sha256/);
+    json(settings, { ...pin, binary: "/private-path" });
+    await transportDenied("TRANSPORT_INVALID", /binary/);
+    json(settings, pin);
+    chmodSync(settings, 0o644);
+    await transportDenied("TRANSPORT_PRIVATE_REQUIRED", /0600/);
+    chmodSync(settings, 0o600);
+    write(marker, "unreadable");
+    await transportDenied("BINARY_UNREADABLE", /installed/);
+    write(marker, "early");
+    json(settings, { ...pin, sha256: "0".repeat(64) });
+    await transportDenied("BINARY_MISMATCH", /independently/);
     json(settings, pin);
     await denied("override");
     chmodSync(credential, 0o644);

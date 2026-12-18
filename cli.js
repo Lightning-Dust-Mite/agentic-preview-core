@@ -414,23 +414,56 @@ try {
     out(result);
     if (result.error) process.exitCode = 1;
   } else if (op === "pair") {
-    try {
-      if (rest.length !== 2) throw Error();
-      out(await (await import("./provider/pair.js")).pair(name, ...rest));
-    } catch {
+    if (rest.length !== 2 || !id.safeParse(rest[0]).success) {
       out({
         error: "PAIRING_FAILED",
+        reason: "PAIR_USAGE",
         check:
-          "Use an owner terminal at the Git root. Check host, service name, single loopback PID, private transport pin, device settings and existing device file.",
+          "Use preview pair HOST NAME PID. Choose a short alias such as packing-list. Start with a lowercase letter and use up to 40 lowercase letters, digits or hyphens.",
       });
       process.exitCode = 1;
-    }
+    } else
+      try {
+        out(await (await import("./provider/pair.js")).pair(name, ...rest));
+      } catch {
+        out({
+          error: "PAIRING_FAILED",
+          check:
+            "Use an owner terminal at the Git root. Check host, service name, single loopback PID, private transport pin, device settings and existing device file.",
+        });
+        process.exitCode = 1;
+      }
   } else if (op === "managed" && name && !rest.length)
     await (await import("./device.js")).managed(name);
   else if (op === "serve") await serve(name);
-  else if (op === "start" && name === undefined)
-    await (await import("./provider/start.js")).selfHosted(serve);
-  else if (op === "mcp") await mcp();
+  else if (op === "start" && name === undefined) {
+    const { selfHosted, TransportSetupError } =
+      await import("./provider/start.js");
+    try {
+      await selfHosted(serve);
+    } catch (error) {
+      if (!(error instanceof TransportSetupError)) throw error;
+      const reason = error.message;
+      const hint = {
+        TRANSPORT_MISSING:
+          "Create ~/.preview-local/transport.json with mode 0600.",
+        TRANSPORT_INVALID:
+          "Use a JSON object in ~/.preview-local/transport.json with only a supported binary path and its verified lowercase sha256.",
+        TRANSPORT_PRIVATE_REQUIRED:
+          "Check that ~/.preview-local/transport.json is a readable regular file you own, at most 1 MiB, with mode 0600.",
+        BINARY_UNREADABLE:
+          "Check that cloudflared is installed and readable at the configured binary path.",
+        BINARY_MISMATCH:
+          "The cloudflared digest changed. Verify the binary independently before updating the pin.",
+      }[reason];
+      out({
+        error: "START_FAILED",
+        reason,
+        check: hint + " See " + selfHostedGuide + ".",
+      });
+      process.exitCode = 1;
+    }
+  } else if (op === "mcp") await mcp();
   else {
     const query =
       op === "suspend" && rest.length === 2
