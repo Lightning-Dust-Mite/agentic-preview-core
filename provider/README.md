@@ -53,6 +53,8 @@ For a live service, supply `name`, `host`, `reviewers` (lowercase email array), 
 
 ## Preview
 
+The connector needs room for a private Unix socket under `~/.preview-local`. If you see `SOCKET_PATH_TOO_LONG`, use a private owner account with a shorter home path (up to 58 bytes on macOS or 62 on Linux). Changing project directories will not shorten this path. Keep the original home available for rollback and offline history. Never move credentials into a shared directory.
+
 From a trusted owner terminal, run a read-only preflight. Use the installed helper for every step, including rollback.
 
 ```sh

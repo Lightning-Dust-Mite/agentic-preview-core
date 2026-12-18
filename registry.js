@@ -108,8 +108,19 @@ export function worktreeScope(root) {
     )
     .digest("hex");
 }
+const socketFile = (digest) => join(directory, digest.slice(0, 24) + ".sock");
 export function socketPath(root) {
-  return join(directory, worktreeScope(root).slice(0, 24) + ".sock");
+  return socketFile(worktreeScope(root));
+}
+// All worktree digests are fixed-width ASCII. Check the full path before
+// provisioning, even if the checkout is not available yet. Never truncate it.
+export function socketPathError(path = socketFile("0".repeat(64))) {
+  if (Buffer.byteLength(path) > (process.platform === "darwin" ? 103 : 107))
+    return {
+      error: "SOCKET_PATH_TOO_LONG",
+      check:
+        "Use a shorter private home directory for the owner and connector. Keep existing cleanup records in the original home.",
+    };
 }
 // On Linux some lsof builds close every possible inherited descriptor
 // at startup. Bound only the helper, never the application or connector.
