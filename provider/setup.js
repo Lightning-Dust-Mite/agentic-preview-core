@@ -10,7 +10,12 @@ import {
 } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { checkDir, directory, privateJSON } from "../registry.js";
+import {
+  checkDir,
+  directory,
+  privateJSON,
+  socketPathError,
+} from "../registry.js";
 import {
   client,
   throttled,
@@ -74,6 +79,9 @@ async function run() {
     throw Error("INVALID_ARGUMENT");
   const root = join(directory, "cloudflare");
   const c = readOwner(file);
+  const issue = socketPathError();
+  if (operation !== "rollback" && issue)
+    throw new SetupError(issue.error, issue.check);
   const api = client(c.token);
 
   mkdirSync(root, { recursive: true, mode: 0o700 });

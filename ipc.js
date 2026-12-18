@@ -2,7 +2,7 @@ import http from "node:http";
 import { lstatSync, unlinkSync } from "node:fs";
 import { once } from "node:events";
 import { z } from "zod";
-import { id, socketPath } from "./registry.js";
+import { id, socketPath, socketPathError } from "./registry.js";
 
 export const operations = [
   "setup",
@@ -40,9 +40,8 @@ async function handle(query, routes) {
 // the owner directory. Expose only the routes in this physical worktree.
 export async function listenLocal(local, accepting) {
   const socket = socketPath(local[0].service.root);
-  // Some systems truncate Unix socket paths. Never drop part of the root hash.
-  if (Buffer.byteLength(socket) > (process.platform === "darwin" ? 103 : 107))
-    throw Error("SOCKET_PATH_TOO_LONG");
+  const issue = socketPathError(socket);
+  if (issue) throw Error(issue.error);
   if (local.some((r) => socketPath(r.service.root) !== socket)) throw Error();
   const api = http.createServer(
     {

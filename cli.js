@@ -13,11 +13,14 @@ import {
   privateJSON,
   register,
   socketPath,
+  socketPathError,
 } from "./registry.js";
 import { access, gateway } from "./gateway.js";
 import { operations, input, listenLocal } from "./ipc.js";
 const out = (value) => console.log(JSON.stringify(value));
+const socketIssue = socketPathError();
 function rpc(query) {
+  if (socketIssue) return Promise.resolve(socketIssue);
   return new Promise((resolve) => {
     const req = http.request(
       { socketPath: socketPath("."), method: "POST", timeout: 10000 },
@@ -314,7 +317,10 @@ async function mcp() {
 }
 const [op, name, ...rest] = process.argv.slice(2);
 try {
-  if (["--help", "-h", "help"].includes(op) && name === undefined) {
+  if (socketIssue && ["start", "serve", "managed", "pair"].includes(op)) {
+    out(socketIssue);
+    process.exitCode = 1;
+  } else if (["--help", "-h", "help"].includes(op) && name === undefined) {
     out({
       owner: {
         selfHostedGuide: "~/.local/share/preview/provider/README.md",

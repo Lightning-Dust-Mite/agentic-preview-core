@@ -35,7 +35,8 @@ test("a throttle never retries a write or reveals provider content", async () =>
 });
 
 test("a new process respects a plan throttle across apply and rollback", (t) => {
-  const home = mkdtempSync(join(tmpdir(), "ap-retry-"));
+  // Leave space for the worktree socket under the macOS temporary directory.
+  const home = mkdtempSync(join(tmpdir(), "p-"));
   t.after(() => rmSync(home, { force: true, recursive: true }));
   const dir = join(home, ".preview-local");
   mkdirSync(dir, { mode: 0o700 });
