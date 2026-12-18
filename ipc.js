@@ -27,18 +27,21 @@ export const input = z.union([
     generation: z.uuid(),
   }),
 ]);
-async function handle(query, routes) {
+async function handle(query, routes, browserPolicy) {
   const parsed = input.safeParse(query);
   if (!parsed.success) return { error: "INVALID_ARGUMENT" };
   const { op, name } = parsed.data;
   if (["setup", "doctor", "list"].includes(op))
-    return { services: await Promise.all(routes.map((r) => r.action("get"))) };
+    return {
+      services: await Promise.all(routes.map((r) => r.action("get"))),
+      ...(op === "doctor" && browserPolicy ? { browserPolicy } : {}),
+    };
   const route = routes.find((r) => r.service.name === name);
   return route ? route.action(op, parsed.data) : { error: "NOT_AUTHORIZED" };
 }
 // Call only after acquiring the exclusive loopback listener and checking
 // the owner directory. Expose only the routes in this physical worktree.
-export async function listenLocal(local, accepting) {
+export async function listenLocal(local, accepting, browserPolicy) {
   const socket = socketPath(local[0].service.root);
   const issue = socketPathError(socket);
   if (issue) throw Error(issue.error);
@@ -64,7 +67,7 @@ export async function listenLocal(local, accepting) {
               socketPath(r.service.root) === socket &&
               (!r.matchesRoot || r.matchesRoot()),
           )
-            ? await handle(JSON.parse(data), local)
+            ? await handle(JSON.parse(data), local, browserPolicy)
             : { error: "UNAVAILABLE" };
         res.end(JSON.stringify(result));
       } catch {

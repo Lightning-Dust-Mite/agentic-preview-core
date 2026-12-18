@@ -4,7 +4,7 @@ import { once } from "node:events";
 import http from "node:http";
 import { generateKeyPair, SignJWT } from "jose";
 import { register, config } from "./registry.js";
-import { gateway, access, connectedChecks } from "./gateway.js";
+import { gateway, access, connectedChecks, browserPolicy } from "./gateway.js";
 async function listen(t, server) {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -109,6 +109,10 @@ test("real sockets, separate audiences, process pinning and selective cleanup", 
   const [status, data, headers] = await request();
   assert.equal(status, 200);
   assert.deepEqual(JSON.parse(data), ["a", "/app", ["connection", "host"]]);
+  assert.equal(
+    headers["content-security-policy"],
+    browserPolicy.contentSecurityPolicy,
+  );
   assert.equal(headers["set-cookie"], undefined);
   await first.action("stop");
   assert.equal((await request())[0], 404);

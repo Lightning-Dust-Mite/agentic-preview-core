@@ -15,7 +15,7 @@ import {
   socketPath,
   socketPathError,
 } from "./registry.js";
-import { access, gateway } from "./gateway.js";
+import { access, gateway, browserPolicy } from "./gateway.js";
 import { operations, input, listenLocal } from "./ipc.js";
 const out = (value) => console.log(JSON.stringify(value));
 const selfHostedGuide = "~/.local/share/preview/provider/README.md";
@@ -138,7 +138,7 @@ async function listen(team, services, routes, listeners, accepting) {
   for (const route of routes) route.restoreReview();
   for (const socket of new Set(services.map((s) => socketPath(s.root)))) {
     const local = routes.filter((r) => socketPath(r.service.root) === socket);
-    listeners.push(await listenLocal(local, accepting));
+    listeners.push(await listenLocal(local, accepting, browserPolicy));
   }
 }
 function reload(path, team, routes) {

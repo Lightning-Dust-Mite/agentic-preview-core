@@ -140,9 +140,15 @@ The version 1 journal at `~/.preview-local/lifecycle.sqlite` is private to the o
 
 At most 256 records are retained. New allocations compact verified receipts older than 24 hours and may reclaim the oldest verified receipt at capacity. Unfinished work remains until resolved. A full or unreadable journal blocks new publications. Preserve it and resolve outstanding work before removal. Existing installations start with an empty history. Stop existing connectors before upgrading or rolling back. An older binary cannot reconcile these receipts. Uninstall leaves private state and suspension markers in place.
 
+## If the page opens but controls do nothing
+
+Run `preview doctor` and compare `browserPolicy.contentSecurityPolicy` with the browser console. The self-hosted connector blocks inline scripts, inline event handlers and data URL images. This setting alone does not confirm what failed or whether a remote browser reached the app.
+
+For a matching browser error, serve scripts and images as same-origin files. Load JavaScript with `<script src="/app.js" defer></script>` and attach handlers with `addEventListener`. Reload the page and test the control.
+
 ## Boundaries
 
-- HTTP requests have a 1 MiB body limit. Cookies, authorization, redirects and most headers are deliberately not forwarded. Same-origin resources and external script files work best. Avoid applications needing authenticated upstream state, third-party embeds or service workers. Connections close within 60 seconds. Expect reconnects for SSE.
+- HTTP requests have a 1 MiB body limit. Cookies, authorization, redirects and most headers are deliberately not forwarded. Avoid applications needing authenticated upstream state, third-party embeds or service workers. Connections close within 60 seconds. Expect reconnects for SSE.
 - Self-hosted WebSockets require an exact optional websocketPath on a live service, same origin, a fresh Access assertion and at most 1 MiB per message. Self-hosted WebSockets do not accept query strings. Arbitrary TCP is unsupported.
 - [Git review](review/README.md) is experimental. Replace the live port and pid with revision and folder to serve a committed static folder. Only web assets are read, with a limit of 1,000 files, 8 MiB per blob and 64 MiB total. Symlinks fail closed. No build commands run. The review helper suspends stale or closed routes across connector restarts. Use a newly approved audience for any replacement.
 - Managed device support is for isolated integration testing. A device can receive a lease before a route is ready.
