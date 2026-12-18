@@ -7,6 +7,7 @@ import { once } from "node:events";
 import {
   readFileSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   rmSync,
   writeFileSync,
@@ -357,6 +358,41 @@ const { socketPath } = await import("./registry.js");
 if (previousHome === undefined) delete process.env.HOME;
 else process.env.HOME = previousHome;
 after(() => rmSync(sandbox, { recursive: true, force: true }));
+
+test("a lost connector reply does not imply an absent connector", async (t) => {
+  const cwd = mkdtempSync(join(sandbox, "work-"));
+  const path = socketPath(cwd);
+  assert.ok(path.startsWith(sandbox + "/"));
+  mkdirSync(join(sandbox, ".preview-local"), { recursive: true, mode: 0o700 });
+  const cli = fileURLToPath(new URL("./cli.js", import.meta.url));
+  const stop = () =>
+    promisify(execFile)(process.execPath, [cli, "stop", "app"], {
+      cwd,
+      env: { HOME: sandbox, PATH: "/bin:/usr/bin:/usr/sbin" },
+    });
+  await assert.rejects(
+    stop(),
+    (e) =>
+      e.code === 1 &&
+      JSON.parse(e.stdout).error === "NO_CONNECTOR_FOR_WORKTREE",
+  );
+  const received = [];
+  const connector = http.createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    received.push(JSON.parse(body));
+    res.destroy();
+  });
+  t.after(() => connector.close());
+  connector.listen(path);
+  await once(connector, "listening");
+  await assert.rejects(
+    stop(),
+    (e) => e.code === 1 && JSON.parse(e.stdout).error === "UNAVAILABLE",
+  );
+  assert.deepEqual(received, [{ op: "stop", name: "app" }]);
+  assert.ok(connector.listening);
+});
 
 test("suspended review follows durable withdrawal across named CLI and MCP calls", async (t) => {
   assert.ok(socketPath(".").startsWith(sandbox + "/"));
