@@ -40,11 +40,14 @@ function rpc(query) {
       },
     );
     req.on("timeout", () => req.destroy());
+    // A lost reply can follow a completed operation. Do not infer absence.
     req.on("error", (e) =>
       resolve({
         error: ["EPERM", "EACCES"].includes(e.code)
           ? "SOCKET_PERMISSION_DENIED"
-          : "NO_CONNECTOR_FOR_WORKTREE",
+          : ["ENOENT", "ECONNREFUSED"].includes(e.code)
+            ? "NO_CONNECTOR_FOR_WORKTREE"
+            : "UNAVAILABLE",
       }),
     );
     req.end(JSON.stringify(query));
