@@ -18,6 +18,7 @@ import {
 import { access, gateway } from "./gateway.js";
 import { operations, input, listenLocal } from "./ipc.js";
 const out = (value) => console.log(JSON.stringify(value));
+const selfHostedGuide = "~/.local/share/preview/provider/README.md";
 const socketIssue = socketPathError();
 function rpc(query) {
   if (socketIssue) return Promise.resolve(socketIssue);
@@ -295,7 +296,7 @@ async function mcp() {
           op === "check"
             ? "Record a local-only check of a named, owner-approved running app. Does not publish a URL."
             : discovery
-              ? "Inspect owner-authorized services in this worktree. No network configuration."
+              ? `Inspect owner-authorized services in this worktree. No network configuration. On NO_CONNECTOR_FOR_WORKTREE, confirm the worktree root. For first-time self-hosted setup, direct the owner to ${selfHostedGuide}.`
               : op === "share"
                 ? "Return private URL for existing approved reviewers only."
                 : op + " a private live worktree preview by authorized name.",
@@ -323,7 +324,7 @@ try {
   } else if (["--help", "-h", "help"].includes(op) && name === undefined) {
     out({
       owner: {
-        selfHostedGuide: "~/.local/share/preview/provider/README.md",
+        selfHostedGuide,
         setup:
           "In a trusted owner terminal, follow the Cloudflare guide. Start with a plan, authorize the app and reviewers, then keep the connector running.",
         start: "preview start",
@@ -451,8 +452,7 @@ try {
   else if (op === "start" && error.message === "SERVICE_OFFLINE")
     out({
       error: "START_FAILED",
-      check:
-        "Verify each service in ~/.preview-local/cloudflare/connector.json. If an app restarted, follow the PID instructions in ~/.local/share/preview/provider/README.md.",
+      check: `Verify each service in ~/.preview-local/cloudflare/connector.json. If an app restarted, follow the PID instructions in ${selfHostedGuide}.`,
     });
   else
     out({
