@@ -329,3 +329,113 @@ test("a late ownership failure cannot stop a later publication", async (t) => {
   assert.equal(await route.owned(), false);
   assert.equal(route.active(), false);
 });
+
+test("a busy Linux listener admits later peers only after a fresh group check", async () => {
+  const check = connectedChecks({ serialize: true });
+  const calls = [];
+  const started = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  const route = {
+    epoch: () => 7,
+    active: () => true,
+    async owned(ports) {
+      calls.push([...ports]);
+      if (calls.length === 1) {
+        started.resolve();
+        await release.promise;
+        return true;
+      }
+      return new Set([53]);
+    },
+  };
+  const one = check(route, 7, 51);
+  await started.promise;
+  const two = check(route, 7, 52);
+  // Another route must proceed, even while the first observation is pending.
+  const other = { ...route, owned: () => true };
+  assert.equal(await check(other, 7, 1), true);
+  const three = check(route, 7, 53);
+  assert.deepEqual(calls, [[51]]);
+  release.resolve();
+  assert.deepEqual(await Promise.all([one, two, three]), [true, false, true]);
+  assert.deepEqual(calls, [[51], [52, 53]]);
+  assert.equal(await check(route, 7, 54), false);
+  assert.deepEqual(calls.at(-1), [54]);
+});
+
+test("pending Linux groups cannot pin a new generation or survive a stop", async () => {
+  const check = connectedChecks({ serialize: true });
+  let epoch = 1,
+    active = true;
+  const started = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  const calls = [];
+  const route = {
+    epoch: () => epoch,
+    active: () => active,
+    async owned(ports) {
+      calls.push(...ports);
+      if (ports.includes(11)) {
+        started.resolve();
+        await release.promise;
+        throw Error("old owner unavailable");
+      }
+      return true;
+    },
+  };
+  const one = check(route, 1, 11);
+  await started.promise;
+  const queued = check(route, 1, 12);
+  epoch++;
+  assert.equal(await check(route, 2, 21), true);
+  const stopped = check(route, 2, 22);
+  active = false;
+  release.resolve();
+  assert.deepEqual(await Promise.all([one, queued, stopped]), [
+    false,
+    false,
+    false,
+  ]);
+  assert.deepEqual(calls, [11, 21]);
+});
+
+test("a group cannot outgrow the route socket limit when peers disconnect", async () => {
+  const check = connectedChecks({ serialize: true });
+  const route = {
+    epoch: () => 1,
+    active: () => true,
+    owned: async (ports) => ports.length === 32,
+  };
+  const results = await Promise.all(
+    Array.from({ length: 33 }, (_, i) => check(route, 1, i + 100)),
+  );
+  assert.deepEqual(results, [...Array(32).fill(true), false]);
+});
+
+test("a late socket cannot replace a queued observation for the current publication", async () => {
+  const check = connectedChecks({ serialize: true });
+  const started = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  const observed = [];
+  const route = {
+    epoch: () => 2,
+    active: () => true,
+    async owned(ports) {
+      observed.push([...ports]);
+      if (ports.includes(21)) {
+        started.resolve();
+        await release.promise;
+      }
+      return true;
+    },
+  };
+  const one = check(route, 2, 21);
+  await started.promise;
+  const two = check(route, 2, 22);
+  const stale = check(route, 1, 11);
+  const three = check(route, 2, 23);
+  assert.equal(await stale, false);
+  release.resolve();
+  assert.deepEqual(await Promise.all([one, two, three]), [true, true, true]);
+  assert.deepEqual(observed, [[21], [22, 23]]);
+});

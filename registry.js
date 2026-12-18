@@ -199,6 +199,12 @@ export async function currentBranch(root, timeout = 2000) {
 // Re-check the existing binding in one Git process on normal checkouts.
 // An unborn branch has no commit to resolve. Preserve the original check.
 async function connectedBranch(root, expected, git) {
+  const linux = process.platform === "linux";
+  if (
+    linux &&
+    (/[\x00-\x1f\x7f]/.test(root) || !/^[A-Za-z0-9_./-]{1,128}$/.test(expected))
+  )
+    return null;
   try {
     const result = await gitAt(
       root,
@@ -208,8 +214,13 @@ async function connectedBranch(root, expected, git) {
       "--show-toplevel",
       "--symbolic-full-name",
       "HEAD",
+      ...(linux ? ["--abbrev-ref=strict", "HEAD"] : []),
     );
-    return result === root + "\nrefs/heads/" + expected ? expected : null;
+    const full = root + "\nrefs/heads/" + expected;
+    if (!linux) return result === full ? expected : null;
+    // A tag can make the short name ambiguous. Preserve the original
+    // symbolic-ref decision whenever the two forms do not both agree.
+    if (result === full + "\n" + expected) return expected;
   } catch {}
   return currentBranch(root);
 }
@@ -233,6 +244,21 @@ async function matchesDirectory(pid, root) {
   ]);
   return owner.split("\n").includes("n" + root);
 }
+// Persist a local digest only. Kernel start ticks reset at boot, and
+// distinct PID namespaces can name different listeners with the same PID.
+export function linuxGeneration(boot, ns, start) {
+  if (
+    !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(boot) ||
+    !/^pid:\[[1-9][0-9]*\]$/.test(ns) ||
+    !/^[0-9]+$/.test(start)
+  )
+    throw Error("OWNER_MISMATCH");
+  return (
+    "linux:" +
+    createHash("sha256").update([boot, ns, start].join("/")).digest("hex")
+  );
+}
+
 export async function identity({ root, port, pid, pairedBranch }) {
   const listener = await run("lsof", [
     "-nP",
@@ -251,9 +277,28 @@ export async function identity({ root, port, pid, pairedBranch }) {
     throw Error("OWNER_MISMATCH");
   if (
     pairedBranch !== undefined &&
-    (await currentBranch(root)) !== pairedBranch
+    (await (process.platform === "linux"
+      ? connectedBranch(root, pairedBranch, systemGit)
+      : currentBranch(root))) !== pairedBranch
   )
     throw Error("WRONG_BRANCH");
+  if (process.platform === "linux") {
+    // Compare kernel start ticks on every observation. A formatted ps
+    // timestamp loses subsecond precision and needs an extra child process.
+    if (!Number.isSafeInteger(pid) || pid < 1) throw Error("OWNER_MISMATCH");
+    const line = readFileSync("/proc/" + pid + "/stat", "utf8");
+    // comm may contain spaces or parentheses. Field 3 follows its last ')'.
+    const end = line.lastIndexOf(") ");
+    const fields = line.slice(end + 2).split(" ");
+    const start = fields[19]; // proc_pid_stat(5), field 22
+    if (!line.startsWith(pid + " (") || end < 1 || !/^[RSDTt]$/.test(fields[0]))
+      throw Error("OWNER_MISMATCH");
+    return linuxGeneration(
+      readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(),
+      readlinkSync("/proc/" + pid + "/ns/pid"),
+      start,
+    );
+  }
   return run("ps", ["-p", String(pid), "-o", "lstart="]);
 }
 const helper = fileURLToPath(new URL("./darwin-owner", import.meta.url));
