@@ -199,6 +199,12 @@ export async function currentBranch(root, timeout = 2000) {
 // Re-check the existing binding in one Git process on normal checkouts.
 // An unborn branch has no commit to resolve. Preserve the original check.
 async function connectedBranch(root, expected, git) {
+  const linux = process.platform === "linux";
+  if (
+    linux &&
+    (/[\x00-\x1f\x7f]/.test(root) || !/^[A-Za-z0-9_./-]{1,128}$/.test(expected))
+  )
+    return null;
   try {
     const result = await gitAt(
       root,
@@ -208,8 +214,13 @@ async function connectedBranch(root, expected, git) {
       "--show-toplevel",
       "--symbolic-full-name",
       "HEAD",
+      ...(linux ? ["--abbrev-ref=strict", "HEAD"] : []),
     );
-    return result === root + "\nrefs/heads/" + expected ? expected : null;
+    const full = root + "\nrefs/heads/" + expected;
+    if (!linux) return result === full ? expected : null;
+    // A tag can make the short name ambiguous. Preserve the original
+    // symbolic-ref decision whenever the two forms do not both agree.
+    if (result === full + "\n" + expected) return expected;
   } catch {}
   return currentBranch(root);
 }
@@ -251,7 +262,9 @@ export async function identity({ root, port, pid, pairedBranch }) {
     throw Error("OWNER_MISMATCH");
   if (
     pairedBranch !== undefined &&
-    (await currentBranch(root)) !== pairedBranch
+    (await (process.platform === "linux"
+      ? connectedBranch(root, pairedBranch, systemGit)
+      : currentBranch(root))) !== pairedBranch
   )
     throw Error("WRONG_BRANCH");
   if (process.platform === "linux") {
