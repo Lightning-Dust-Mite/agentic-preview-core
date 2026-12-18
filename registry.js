@@ -190,8 +190,11 @@ async function gitAt(root, timeout, file, ...args) {
   ).stdout.trimEnd();
 }
 export async function currentBranch(root, timeout = 2000) {
+  return branchAt(root, timeout, systemGit);
+}
+async function branchAt(root, timeout, git) {
   if (
-    (await gitAt(root, timeout, systemGit, "rev-parse", "--show-toplevel")) !==
+    (await gitAt(root, timeout, git, "rev-parse", "--show-toplevel")) !==
       root ||
     /[\x00-\x1f\x7f]/.test(root)
   )
@@ -199,7 +202,7 @@ export async function currentBranch(root, timeout = 2000) {
   const branch = await gitAt(
     root,
     timeout,
-    systemGit,
+    git,
     "symbolic-ref",
     "--short",
     "HEAD",
@@ -233,7 +236,7 @@ async function connectedBranch(root, expected, git) {
     // symbolic-ref decision whenever the two forms do not both agree.
     if (result === full + "\n" + expected) return expected;
   } catch {}
-  return currentBranch(root);
+  return branchAt(root, 2000, git);
 }
 async function matchesDirectory(pid, root) {
   if (process.platform === "linux") {
