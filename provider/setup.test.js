@@ -73,3 +73,19 @@ test("first-use errors identify the owner setting without exposing its contents"
     check("INVALID_SERVICES", /services/, "apply");
   }
 });
+
+test("the example works after the operator fills the private placeholders", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { owner } = await import("./cloudflare.js");
+  const guide = await readFile(new URL("./README.md", import.meta.url), "utf8");
+  const example = JSON.parse(guide.split("```json\n")[1].split("\n```")[0]);
+  assert.equal(example.token, "<scoped token>");
+  const input = owner.parse({
+    ...example,
+    accountId: "a".repeat(32),
+    zoneId: "b".repeat(32),
+    token: randomBytes(24).toString("hex"),
+  });
+  assert.equal(input.services.length, 1);
+  assert.equal(input.services[0].name, "workshop");
+});

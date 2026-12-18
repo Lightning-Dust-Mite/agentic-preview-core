@@ -10,6 +10,34 @@ Install [cloudflared](https://developers.cloudflare.com/tunnel/reference/run-par
 
 Create `~/.preview-local` with mode 0700. Using a secure local editor or secret provisioner, create `~/.preview-local/cloudflare.json` with mode 0600. Use a short-lived API token scoped to the intended account and zone. Required privileges include Zone Read, DNS Write, Cloudflare Tunnel Write, Access Apps and Policies Write and Access Organization Read. Never paste the token into a prompt, command line or project file.
 
+### Configure one app
+
+Use this example in your private editor. Replace the sample values with your approved settings there. The angle brackets mark placeholders. Keep the token out of chat, terminal history and source control.
+
+```json
+{
+  "accountId": "<32 lowercase hex characters>",
+  "zoneId": "<32 lowercase hex characters>",
+  "zone": "example.test",
+  "team": "studio",
+  "device": "laptop",
+  "token": "<scoped token>",
+  "services": [
+    {
+      "name": "workshop",
+      "host": "workshop.example.test",
+      "reviewers": ["reviewer@example.test"],
+      "root": "/absolute/path/to/workshop",
+      "pid": 12345,
+      "port": 3000,
+      "seconds": 1800
+    }
+  ]
+}
+```
+
+For a live preview, use the PID of the approved server process listening on 127.0.0.1 and its actual working directory. Start the server before checking those values. The example sets a 30-minute preview lifetime. Choose 1 to 86400 seconds. Give each service a distinct name and hostname. Live ports must be distinct, between 1024 and 65535, excluding 48971 and 48972. Use lowercase letters, digits and hyphens for team, device and service names. Start with a letter and keep each to 40 characters or fewer.
+
 The JSON object has these fields.
 
 | Field | Value |
@@ -30,6 +58,8 @@ From a trusted owner terminal, run a read-only preflight. Use the installed help
 ```sh
 node "$HOME/.local/share/preview/provider/setup.js" plan "$HOME/.preview-local/cloudflare.json"
 ```
+
+Expect `dryRun: true` and the requested hosts. If the helper reports `OWNER_CONFIG_REQUIRED`, check the file location and owner. For `INVALID_OWNER_JSON`, check JSON syntax. For `INVALID_OWNER_CONFIG` or `INVALID_SERVICES`, compare the named setting or service list with the example. A plan checks provider conflicts. It cannot verify the running app or remote access.
 
 Check the proposed hosts. Only with authorization to create these resources, run the next command. It creates a single [remote tunnel](https://developers.cloudflare.com/tunnel/get-started/), per-host [allow policy](https://developers.cloudflare.com/api/zero-trust/access/policies/methods/create/) and [Access app](https://developers.cloudflare.com/api/zero-trust/access/applications/methods/create/), then writes [validated ingress](https://developers.cloudflare.com/tunnel/reference/origin-parameters/) before creating proxied DNS. It does not buy capacity or change existing records. Check your own account for any usage charges.
 
@@ -59,7 +89,7 @@ Use `preview stop NAME` for a single route. For a complete device teardown stop 
 node "$HOME/.local/share/preview/provider/setup.js" rollback "$HOME/.preview-local/cloudflare.json"
 ```
 
-No automatic cleanup follows a failed apply. Use the same rollback command. Preserve `~/.preview-local/cloudflare/journal.json` throughout. A lost response, changed resource, active tunnel or ambiguous pending creation may require owner reconciliation against Cloudflare audit logs. Never delete resources by hostname alone. If interrupted, verify no setup or start process remains before removing an abandoned empty `setup.lock` directory. Never run concurrent setup jobs or modify provisioned objects externally.
+No automatic cleanup follows a failed apply. Use the same rollback command. Preserve `~/.preview-local/cloudflare/journal.json` throughout. A lost response, changed resource, active tunnel or ambiguous pending creation may require owner reconciliation against Cloudflare audit logs. Never delete resources by hostname alone. Never run concurrent setup jobs or modify provisioned objects externally.
 
 This release candidate helper handles up to 32 services per setup. Incomplete resource listings fail closed. Changing reviewers currently requires stopping and reprovisioning the device. Continuous revocation checking, token rotation, live Access policy readback compatibility, provider propagation and browser tests remain open. Local fixtures run with `node --test provider/*.test.js`.
 
