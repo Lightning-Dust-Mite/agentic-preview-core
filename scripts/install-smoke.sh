@@ -22,12 +22,13 @@ test -s "$HOME/.local/share/preview/provider/start.js"
   cd "$HOME/.local/share/preview"
   node --input-type=module - "$bin" <<'NODE'
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 const command = process.argv[2];
+const manifest = JSON.parse(readFileSync("package.json", "utf8"));
 const help = JSON.parse(execFileSync(command, ["--help"]));
 const guide = help.owner.selfHostedGuide;
 assert.equal(guide, "~/.local/share/preview/provider/README.md");
@@ -36,6 +37,7 @@ const client = new Client({ name: "probe", version: "1" });
 try {
   await client.connect(new StdioClientTransport({ command, args: ["mcp"] }));
   assert.equal(client.getServerVersion().name, "local-preview");
+  assert.equal(client.getServerVersion().version, manifest.version);
   const { tools } = await client.listTools();
   for (const name of ["preview_list", "preview_setup", "preview_doctor"]) {
     const tool = tools.find((t) => t.name === name);
@@ -47,6 +49,20 @@ try {
   assert.ok(skill.includes(guide));
 } finally {
   await client.close();
+}
+
+// A version bump in this disposable install must reach both entry points,
+// even when the agent starts outside the installation directory.
+const version = manifest.version + "+smoke";
+writeFileSync("package.json", JSON.stringify({ ...manifest, version }));
+const cwd = process.env.HOME;
+const agent = new Client({ name: "version-probe", version: "1" });
+try {
+  await agent.connect(new StdioClientTransport({ command, args: ["mcp"], cwd }));
+  assert.equal(agent.getServerVersion().version, version);
+  assert.deepEqual(JSON.parse(execFileSync(command, ["--version"], { cwd })), { version });
+} finally {
+  await agent.close();
 }
 NODE
 )
