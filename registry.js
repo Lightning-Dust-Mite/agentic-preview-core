@@ -254,6 +254,24 @@ export async function identity({ root, port, pid, pairedBranch }) {
     (await currentBranch(root)) !== pairedBranch
   )
     throw Error("WRONG_BRANCH");
+  if (process.platform === "linux") {
+    // Compare kernel start ticks on every observation. A formatted ps
+    // timestamp loses subsecond precision and needs an extra child process.
+    if (!Number.isSafeInteger(pid) || pid < 1) throw Error("OWNER_MISMATCH");
+    const line = readFileSync("/proc/" + pid + "/stat", "utf8");
+    // comm may contain spaces or parentheses. Field 3 follows its last ')'.
+    const end = line.lastIndexOf(") ");
+    const fields = line.slice(end + 2).split(" ");
+    const start = fields[19]; // proc_pid_stat(5), field 22
+    if (
+      !line.startsWith(pid + " (") ||
+      end < 1 ||
+      !/^[RSDTt]$/.test(fields[0]) ||
+      !/^[0-9]+$/.test(start)
+    )
+      throw Error("OWNER_MISMATCH");
+    return "linux:" + start;
+  }
   return run("ps", ["-p", String(pid), "-o", "lstart="]);
 }
 const helper = fileURLToPath(new URL("./darwin-owner", import.meta.url));

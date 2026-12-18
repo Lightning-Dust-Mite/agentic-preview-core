@@ -90,3 +90,29 @@ test("only selected root-owned Command Line Tools can replace the Git shim", asy
     shim,
   );
 });
+
+test("Linux binds the verified listener to its kernel start tick", async (t) => {
+  if (process.platform !== "linux") return t.skip("Linux only");
+  const listener = createServer();
+  t.after(() => listener.close());
+  listener.listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  const old = process.title;
+  try {
+    // A task name may contain spaces and a closing parenthesis.
+    process.title = "pf ) sandbox";
+    const expected = readFileSync("/proc/self/stat", "utf8")
+      .replace(/^[\s\S]*\) /, "")
+      .split(" ")[19];
+    assert.match(expected, /^[0-9]+$/);
+    const target = {
+      root: process.cwd(),
+      port: listener.address().port,
+      pid: process.pid,
+    };
+    assert.equal(await identity(target), "linux:" + expected);
+    await assert.rejects(identity({ ...target, pid: 0 }), /OWNER_MISMATCH/);
+  } finally {
+    process.title = old;
+  }
+});
