@@ -33,7 +33,9 @@ async function handle(query, routes, browserPolicy) {
   const { op, name } = parsed.data;
   if (["setup", "doctor", "list"].includes(op))
     return {
-      services: await Promise.all(routes.map((r) => r.action("get"))),
+      services: await Promise.all(
+        routes.map((r) => r.action(op === "doctor" ? "doctor" : "get")),
+      ),
       ...(op === "doctor" && browserPolicy ? { browserPolicy } : {}),
     };
   const route = routes.find((r) => r.service.name === name);

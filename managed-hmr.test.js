@@ -4,7 +4,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { generateKeyPair, SignJWT } from "jose";
 import { WebSocket, WebSocketServer } from "ws";
-import { authorizeDevice } from "./device.js";
+import { authorizeDevice, leaseResult } from "./device.js";
 import { gateway } from "./gateway.js";
 import { register } from "./registry.js";
 
@@ -131,6 +131,70 @@ async function ready(client) {
   const [message] = await once(client, "message");
   assert.equal(String(message), "ready");
 }
+test("managed doctor and update distinguish a published link from an occupied HMR connection", async (t) => {
+  const { route, connect, mint, used, connections } = await fixture(t, "vite");
+  const status = {
+    name: "app",
+    managed: true,
+    state: "published",
+    url: origin,
+    remoteHealth: "unverified",
+  };
+  const read = (op) => leaseResult(status, op, 0, Date.now(), route);
+  const idle = read("doctor");
+  assert.equal(idle.hotReload?.device, "idle");
+  assert.equal(idle.hotReload.framework, "vite");
+  assert.equal(idle.hotReload.maxSeconds, 15);
+  assert.match(idle.hotReload.nextAction, /save.*reload once/i);
+  assert.deepEqual(read("update"), idle);
+  for (const op of ["get", "publish", "share"])
+    assert.deepEqual(read(op), status);
+  assert.equal(used.size, 0);
+  const {
+    connections: otherSockets,
+    used: otherUses,
+    route: other,
+  } = await fixture(t);
+  const off = leaseResult(status, "doctor", 0, Date.now(), other);
+  assert.equal(off.hotReload.device, "off");
+  assert.equal(off.hotReload.framework, undefined);
+  const client = connect(await mint());
+  await ready(client);
+  assert.deepEqual(leaseResult(status, "doctor", 0, Date.now(), other), off);
+  assert.equal(otherSockets.length, 0);
+  assert.equal(otherUses.size, 0);
+  const busy = read("doctor");
+  assert.equal(busy.hotReload.device, "occupied");
+  assert.equal(busy.remoteHealth, "unverified");
+  assert.equal(JSON.stringify(busy).includes(vite), false);
+  assert.deepEqual(read("update"), busy);
+  assert.equal(used.size, 1);
+  const end = once(connections[0], "close");
+  client.terminate();
+  await end;
+  assert.deepEqual(read("doctor"), idle);
+  assert.equal(used.size, 1);
+  assert.equal(status.hotReload, undefined);
+  const expired = { ...status, entryExpires: new Date(1000).toISOString() };
+  for (const op of ["doctor", "update"]) {
+    const stale = leaseResult(expired, op, 0, 1000, route);
+    assert.equal(stale.url, undefined);
+    assert.equal(stale.hotReload, undefined);
+    assert.equal(
+      leaseResult(status, op, 2000, 1000, route).hotReload,
+      undefined,
+    );
+  }
+  assert.equal(
+    leaseResult(expired, "doctor", 0, 1000, route).state,
+    "unrouted",
+  );
+  assert.equal(
+    leaseResult(expired, "update", 0, 1000, route).error,
+    "UNROUTED",
+  );
+});
+
 test("managed WebSockets stay disabled without device opt-in", async (t) => {
   const { mint, connect, used, connections } = await fixture(t);
   await denied(connect(await mint()));

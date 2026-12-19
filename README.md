@@ -199,6 +199,8 @@ The connector launches a private copy of the verified executable. The temporary 
 
 ### Restore Vite hot updates in a managed test
 
+Run `preview doctor` from the approved worktree. For a published managed preview, check `services[].hotReload.device`. The same information appears in `preview update NAME` and the matching MCP results. An `off` device requires a manual reload. An `idle` device has no hot socket. An `occupied` slot can still be opening, and the tab may belong to another authorized reviewer. Confirm the edit in the intended browser. These checks leave the connection and lease unchanged.
+
 If edits stop appearing after a short connection expires, save any unsent form input first. Reload the private preview once. A reload resets page state and requests a new grant. In our local Vite 8.4.1 test, the browser blocked a reconnect worker when the socket closed. Keep the preview policy intact. Change a line of text to confirm updates resume in place.
 
 A reload only works while you still have access, the preview is live, the connector and app are online, and transfer capacity remains. If access is denied, stop retrying. Ask the owner to check the dashboard and share a current authorized link if needed. Reloading cannot restore revoked access or restart a stopped preview.

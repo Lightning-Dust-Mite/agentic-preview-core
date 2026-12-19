@@ -8,6 +8,7 @@ const server = new WebSocketServer({
   noServer: true,
   clientTracking: false,
 });
+const maxHotSeconds = 15;
 const hotLimits = {
   maxPayload: 65536,
   maxFragments: 128,
@@ -20,6 +21,24 @@ const hotServer = new WebSocketServer({
   clientTracking: false,
 });
 const occupied = new WeakSet();
+
+// Only report device occupancy. The claim
+// covers the handshake too. Never expose the request URL or a grant.
+export function hotReloadStatus(route) {
+  const framework = route.service.hmr;
+  const manual =
+    "If the page is stale and you still have access, save any form input and reload once. Stop if access is denied.";
+  if (!framework) return { device: "off", nextAction: manual };
+  const claimed = occupied.has(route);
+  return {
+    framework,
+    device: claimed ? "occupied" : "idle",
+    maxSeconds: maxHotSeconds,
+    nextAction: claimed
+      ? "Check the change in the browser. A socket can still be opening."
+      : manual,
+  };
+}
 
 function permittedHmr(route, req, head) {
   const h = req.headers;
@@ -104,7 +123,7 @@ export async function upgrade(routes, verify, req, peer, head, managed) {
     current = grant.current;
     if (
       !Number.isSafeInteger(until) ||
-      until > Date.now() + 15000 ||
+      until > Date.now() + maxHotSeconds * 1000 ||
       grant.budget !== hotLimits.maxPayload
     )
       return peer.destroy();
