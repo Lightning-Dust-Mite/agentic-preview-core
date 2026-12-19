@@ -1,4 +1,4 @@
-# Private Git reviews · development build
+# Private Git reviews
 
 One trusted installation can maintain a single preview note on a GitHub.com PR or GitLab.com MR. Only authorized, already published routes can appear. The helper cannot publish, run builds, fetch code, merge or grant approval. Keep the connector configuration and bot credentials outside the checkout. Only operate on isolated test projects until real provider tests and security review pass.
 

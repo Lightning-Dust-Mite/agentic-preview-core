@@ -1,4 +1,4 @@
-# Self-hosted Cloudflare setup · development build
+# Self-hosted Cloudflare setup
 
 Use only an isolated, owner-approved Cloudflare test account and unused domain. This helper is independent of the managed product. Verify Access, TLS, browser behavior and cleanup on your own test resources. Do not deploy to production.
 
@@ -122,7 +122,7 @@ node "$HOME/.local/share/preview/provider/setup.js" rollback "$HOME/.preview-loc
 
 No automatic cleanup follows a failed apply. Use the same rollback command. Preserve `~/.preview-local/cloudflare/journal.json` throughout. A lost response, changed resource, active tunnel or ambiguous pending creation may require owner reconciliation against Cloudflare audit logs. Never delete resources by hostname alone. Never run concurrent setup jobs or modify provisioned objects externally.
 
-This release candidate helper handles up to 32 services per setup. Incomplete resource listings fail closed. Changing reviewers currently requires stopping and reprovisioning the device. Continuous revocation checking, token rotation, live Access policy readback compatibility, provider propagation and browser tests remain open. Local fixtures run with `node --test provider/*.test.js`.
+This helper handles up to 32 services per setup. Incomplete resource listings fail closed. Changing reviewers currently requires stopping and reprovisioning the device. Continuous revocation checking, token rotation, live Access policy readback compatibility, provider propagation and browser tests remain open. Local fixtures run with `node --test provider/*.test.js`.
 
 ### If Cloudflare limits requests
 
