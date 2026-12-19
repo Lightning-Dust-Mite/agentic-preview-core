@@ -1,3 +1,4 @@
+import { hotReloadStatus } from "./websocket.js";
 import { appRequest } from "./app-cookies.js";
 import { createHash, randomUUID } from "node:crypto";
 import { importSPKI, jwtVerify } from "jose";
@@ -302,7 +303,8 @@ export function managedStatus(
 }
 
 // A cached heartbeat cannot override a more recent redemption throttle.
-export function leaseResult(status, op, redeemAfter, now = Date.now()) {
+export function leaseResult(status, op, redeemAfter, now = Date.now(), route) {
+  const inspect = op === "get" || op === "doctor";
   if (now < redeemAfter) {
     return {
       name: status.name,
@@ -318,11 +320,13 @@ export function leaseResult(status, op, redeemAfter, now = Date.now()) {
     status.entryExpires !== undefined &&
     !(Date.parse(status.entryExpires) > now)
   ) {
-    if (op !== "get") return { error: "UNROUTED" };
+    if (!inspect) return { error: "UNROUTED" };
     const { url, entryExpires, ...rest } = status;
     return { ...rest, state: "unrouted" };
   }
-  if (!status.url && op !== "get") return { error: "UNROUTED" };
+  if (!status.url && !inspect) return { error: "UNROUTED" };
+  if (route && status.url && (op === "doctor" || op === "update"))
+    return { ...status, hotReload: hotReloadStatus(route) };
   return status;
 }
 
@@ -599,7 +603,7 @@ export async function managed(path) {
       await stop();
       return { error: "UNAVAILABLE" };
     }
-    return leaseResult(status, op, redeemAfter);
+    return leaseResult(status, op, redeemAfter, Date.now(), route);
   }
 
   function stop() {
