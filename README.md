@@ -1,16 +1,18 @@
-# PeekFinch · development build
+# PeekFinch
 
 Open your agent’s local frontend on your phone or another computer. You authorize an app and its reviewers. From the approved worktree, the agent can publish a short-lived link, update the preview and stop it. A live preview follows local edits. For a static review, pin a committed directory to a full Git object ID.
 
-**Start with [self-hosting](provider/README.md)** using your own Cloudflare test account and isolated domain. No PeekFinch account is required. This build is for evaluation. Managed enrollment is closed. No usage telemetry is sent to the studio.
+**Start with [self-hosting](provider/README.md)** using your own Cloudflare test account and isolated domain. No PeekFinch account is required. Managed enrollment is closed. No usage telemetry is sent to the studio.
 
 PeekFinch keeps the Agentic Preview repository name, `preview` CLI and `private-preview` skill. Licensed under [Apache 2.0](LICENSE) and maintained by [Lightning Dust Mite](https://github.com/Lightning-Dust-Mite/agentic-preview-core).
+
+**Check the build before installing.** Only an approved [published release](#verify-a-published-release) with a matching tag, commit and archive digest is a stable build. Treat workflow artifacts and source checkouts as evaluation builds even if their version number matches a release.
 
 ## Install for evaluation
 
 Use Node 24, npm, Git, `ps` and `lsof` on a disposable developer machine. An earlier signed candidate passed installation smoke tests on Ubuntu 24.04 and macOS 15 on both Intel and Apple silicon. Check the results for your exact revision. Windows is unsupported.
 
-Choose **one** installation path below. Each installs locked runtime dependencies under `~/.local/share/preview` and refuses to overwrite an existing installation. Keep the operator’s configuration, binaries and credentials outside the agent sandbox. Code running with your full account permissions can modify them.
+Choose **one** installation path. Each installs locked runtime dependencies under `~/.local/share/preview` and refuses to overwrite an existing installation. Keep the operator’s configuration, binaries and credentials outside the agent sandbox. Code running with your full account permissions can modify them.
 
 If setup stops, check `node -v` and run `command -v` with the missing tool’s name in the same terminal. If either install path already exists, check who owns it before making changes. For a previous PeekFinch installation, follow the [uninstall instructions](#boundaries) before reinstalling. Leave unrelated files and links in place.
 
@@ -26,7 +28,7 @@ Before extraction the installer checks the archive digest and GitHub attestation
 
 ### Verify a published release
 
-This development build has no approved release tag. Once a stable [release](https://github.com/Lightning-Dust-Mite/agentic-preview-core/releases) is available, use a trusted checkout and an authenticated GitHub CLI with attestation verification, the `isImmutable` release field and `release verify-asset` support. Copy the stable tag, full reviewed main commit and 64-character lowercase archive SHA-256 from the approved release announcement. Obtain these pins independently of the downloaded files.
+Once a stable [release](https://github.com/Lightning-Dust-Mite/agentic-preview-core/releases) is available, use a trusted checkout and an authenticated GitHub CLI with attestation verification, the `isImmutable` release field and `release verify-asset` support. Copy the stable tag, full reviewed main commit and 64-character lowercase archive SHA-256 from the approved release announcement. Obtain these pins independently of the downloaded files.
 
 ```sh
 bash scripts/install-verified.sh TAG COMMIT_SHA ARCHIVE_SHA256
