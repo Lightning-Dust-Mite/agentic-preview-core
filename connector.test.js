@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import http from "node:http";
 import { generateKeyPair, SignJWT } from "jose";
 import { register, config } from "./registry.js";
@@ -414,6 +414,67 @@ test("a group cannot outgrow the route socket limit when peers disconnect", asyn
     Array.from({ length: 33 }, (_, i) => check(route, 1, i + 100)),
   );
   assert.deepEqual(results, [...Array(32).fill(true), false]);
+});
+
+test("abandoned requests cannot crowd out the next connected sockets", async () => {
+  const check = connectedChecks({ serialize: true });
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const observed = [];
+  const route = {
+    epoch: () => 1,
+    active: () => true,
+    async owned(ports) {
+      observed.push(ports);
+      if (observed.length === 1) {
+        started.resolve();
+        await release.promise;
+      }
+      return new Set([ports[0]]);
+    },
+  };
+  const first = check(route, 1, 100);
+  await started.promise;
+  const closed = Array.from({ length: 32 }, (_, i) => {
+    const peer = new EventEmitter();
+    const result = check(route, 1, 200 + i, peer);
+    peer.emit("close");
+    return result;
+  });
+  const fresh = new EventEmitter();
+  const next = check(route, 1, 300, fresh);
+  const missing = check(route, 1, 301);
+  release.resolve();
+  assert.deepEqual(await Promise.all([first, next, missing]), [
+    true,
+    true,
+    false,
+  ]);
+  assert.deepEqual(await Promise.all(closed), Array(32).fill(false));
+  assert.deepEqual(observed, [[100], [300, 301]]);
+  assert.equal(fresh.listenerCount("close"), 0);
+});
+
+test("an empty observation skips the helper and never authorizes a later peer", async () => {
+  const check = connectedChecks();
+  const calls = [];
+  const route = {
+    epoch: () => 1,
+    active: () => true,
+    async owned(ports) {
+      calls.push(ports);
+      return true;
+    },
+  };
+  assert.equal(await check(route, 1, 99, { destroyed: true }), false);
+  const peer = new EventEmitter();
+  const abandoned = check(route, 1, 100, peer);
+  peer.emit("close");
+  assert.equal(await abandoned, false);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(calls, []);
+  assert.equal(await check(route, 1, 101), true);
+  assert.deepEqual(calls, [[101]]);
 });
 
 test("a late socket cannot replace a queued observation for the current publication", async () => {

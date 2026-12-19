@@ -59,22 +59,28 @@ const pick = (headers, keys) =>
 // observation. Never reuse an in-flight or completed ownership decision.
 export function connectedChecks({ serialize = false } = {}) {
   const pending = new WeakMap();
-  function accepted(result, port) {
-    return result.then(
-      (valid) => valid === true || (valid instanceof Set && valid.has(port)),
-    );
+  function join(batch, port, peer) {
+    if (batch.peers.size >= 32) return Promise.resolve(false);
+    // A reload can abandon an entire group behind a slow listener check.
+    // Remove both the port and its waiter, even if the check is still busy.
+    return new Promise((resolve) => {
+      const cancel = () => finish(false);
+      function finish(valid) {
+        peer?.off("close", cancel);
+        batch.peers.delete(finish);
+        resolve(valid === true || (valid instanceof Set && valid.has(port)));
+      }
+      batch.peers.set(finish, port);
+      peer?.once("close", cancel);
+    });
   }
-  return (route, epoch, localPort) => {
-    if (epoch !== route.epoch()) return Promise.resolve(false);
+  return (route, epoch, localPort, peer) => {
+    if (epoch !== route.epoch() || peer?.destroyed)
+      return Promise.resolve(false);
     const waiting = pending.get(route);
     const same = waiting && waiting.epoch === epoch;
-    if (same && !waiting.running) {
-      // Disconnected sockets can leave the active set before observation.
-      if (waiting.peers.length >= 32) return Promise.resolve(false);
-      waiting.peers.push(localPort);
-      return accepted(waiting.result, localPort);
-    }
-    const batch = { epoch, peers: [localPort] };
+    if (same && !waiting.running) return join(waiting, localPort, peer);
+    const batch = { epoch, peers: new Map() };
     pending.set(route, batch);
     // A Linux listener check starts external helpers. While one runs,
     // gather newly connected sockets for the NEXT check. Only wait for
@@ -83,17 +89,22 @@ export function connectedChecks({ serialize = false } = {}) {
       serialize && same ? Promise.all([delay(5), waiting.result]) : delay(5);
     batch.result = ready
       .then(() => {
-        if (pending.get(route) !== batch) return false;
         batch.running = true;
+        if (pending.get(route) !== batch || !batch.peers.size) return false;
         return (
-          epoch === route.epoch() && route.active() && route.owned(batch.peers)
+          epoch === route.epoch() &&
+          route.active() &&
+          route.owned([...batch.peers.values()])
         );
       })
       .catch(() => false)
+      .then((valid) => {
+        for (const finish of batch.peers.keys()) finish(valid);
+      })
       .finally(() => {
         if (pending.get(route) === batch) pending.delete(route);
       });
-    return accepted(batch.result, localPort);
+    return join(batch, localPort, peer);
   };
 }
 // Only the paired device can classify an unavailable redemption service.
@@ -185,7 +196,7 @@ export function gateway(routes, verify, managed) {
       return;
     }
     if (
-      !(await checkConnected(route, epoch, upstream.localPort)) ||
+      !(await checkConnected(route, epoch, upstream.localPort, peer)) ||
       epoch !== route.epoch() ||
       upstream.destroyed ||
       !route.active() ||
