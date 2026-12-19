@@ -105,3 +105,18 @@ test("pair explains service aliases before asking for any device settings", () =
     for (const input of args) assert.ok(!result.output.includes(input));
   }
 });
+
+test("owners can recover a lost managed acknowledgement from offline help", () => {
+  const { owner, worktree } = JSON.parse(run("--help").output);
+  const { inspect, retry, when } = owner.managedRecovery;
+  assert.equal(inspect, "preview inspect ID");
+  assert.equal(retry, "preview retry ID GENERATION");
+  assert.match(when, /original paired device/);
+  assert.match(when, /retryAt/);
+  assert.match(when, /nextAction/);
+  assert.match(owner.managedRecovery.stopIf, /inspect.*NO_RETRY_AUTHORITY/);
+  assert.doesNotMatch(JSON.stringify(worktree), /preview retry/);
+  assert.deepEqual(JSON.parse(run("retry", "ID", "GENERATION").output), {
+    error: "OWNER_REQUIRED",
+  });
+});

@@ -354,6 +354,13 @@ try {
         },
         start: "preview start",
         localOnly: "preview local NAME PID",
+        managedRecovery: {
+          inspect: "preview inspect ID",
+          when: "On the original paired device, inspect the stopped managed preview in its worktree. Only retry from an owner terminal if cleanup is pending, nextAction is retry and any retryAt has passed. Use the ID and GENERATION from that same record. Inspect again afterward.",
+          retry: "preview retry ID GENERATION",
+          stopIf:
+            "For action-required, nextAction inspect or NO_RETRY_AUTHORITY, keep the record and ask the operator to verify shutdown. A missing connector cannot prove cleanup.",
+        },
         recovery: [
           "preview owner-history",
           "preview owner-cleanup ID GENERATION --dry-run",
