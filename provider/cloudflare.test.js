@@ -26,7 +26,15 @@ const c = owner.parse({
     pid: 321 + i,
     seconds: 90,
     ...(i === 0
-      ? { requestLimits: { concurrency: 8, perMinute: 600, burst: 20 } }
+      ? {
+          websocketPath: "/events",
+          requestLimits: {
+            concurrency: 8,
+            perMinute: 600,
+            burst: 20,
+            webSockets: 2,
+          },
+        }
       : {}),
   })),
 });
