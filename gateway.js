@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { appResponse } from "./app-cookies.js";
 import { upgrade } from "./websocket.js";
+import { selfHostedRetry } from "./registry.js";
 import http from "node:http";
 import net from "node:net";
 import { createRemoteJWKSet, jwtVerify } from "jose";
@@ -116,9 +117,13 @@ export function gateway(routes, verify, managed) {
     serialize: process.platform === "linux",
   });
   async function serve(req, res) {
-    const reject = (code) => {
+    const reject = (code, retry) => {
       if (res.headersSent) return res.destroy();
-      res.writeHead(code, { "cache-control": "no-store", connection: "close" });
+      res.writeHead(code, {
+        "cache-control": "no-store",
+        connection: "close",
+        ...(retry ? { "retry-after": String(retry) } : {}),
+      });
       res.end();
     };
     const h = req.headers;
@@ -141,7 +146,8 @@ export function gateway(routes, verify, managed) {
       return reject(403);
     if (h["transfer-encoding"] || Number(h["content-length"] || 0) > 2 ** 20)
       return reject(413);
-    if (route.connections.size >= 32) return reject(429);
+    if (route.connections.size >= 32)
+      return reject(429, !managed && s.requestLimits ? 1 : undefined);
     const epoch = route.epoch();
     let until,
       current,
@@ -162,11 +168,14 @@ export function gateway(routes, verify, managed) {
     } catch (error) {
       return reject(managed && error instanceof RedeemUnavailable ? 503 : 403);
     }
-    if (route.connections.size >= 32) return reject(429);
+    if (route.connections.size >= 32)
+      return reject(429, !managed && s.requestLimits ? 1 : undefined);
     if (epoch !== route.epoch() || !route.active() || !(until > Date.now()))
       return reject(403);
     const peer = req.socket;
     if (peer.destroyed) return;
+    const retry = !managed && selfHostedRetry(route);
+    if (retry) return reject(429, retry);
     route.connections.add(peer);
     let upstream;
     const timer = setTimeout(

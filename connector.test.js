@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { EventEmitter, once } from "node:events";
 import http from "node:http";
+import net from "node:net";
 import { generateKeyPair, SignJWT } from "jose";
-import { register, config } from "./registry.js";
+import { register, config, selfHostedRetry } from "./registry.js";
 import { gateway, access, connectedChecks, browserPolicy } from "./gateway.js";
 async function listen(t, server) {
   server.listen(0, "127.0.0.1");
@@ -549,4 +550,159 @@ test("only an unavailable managed redemption maps to a temporary failure", async
     assert.equal(calls, 1);
     assert.equal(connections, 0);
   }
+});
+
+test("self-hosted limits reject partial, fractional and unbounded settings", () => {
+  const valid = (requestLimits) =>
+    config.safeParse({
+      team: "fixture",
+      services: [
+        {
+          name: "app",
+          root: "/fixture",
+          aud: "a".repeat(64),
+          pid: 1,
+          port: 3000,
+          seconds: 60,
+          host: "app.example.test",
+          reviewers: ["r@example.test"],
+          requestLimits,
+        },
+      ],
+    }).success;
+  const max = { concurrency: 32, perMinute: 60000, burst: 1024 };
+  assert(valid(undefined));
+  assert(valid(max));
+  for (const key of Object.keys(max)) {
+    for (const value of [undefined, 0, 1.5, max[key] + 1, "2"]) {
+      assert(!valid({ ...max, [key]: value }));
+    }
+  }
+  assert(!valid({ ...max, queue: 1 }));
+});
+
+test("self-hosted refill is bounded, monotonic and separate for each service", () => {
+  const service = { requestLimits: { concurrency: 1, burst: 2, perMinute: 2 } };
+  const route = { service, connections: new Set() };
+  const next = (ms) => selfHostedRetry(route, ms);
+  assert.equal(next(0), 0);
+  assert.equal(next(0), 0);
+  assert.equal(next(0), 30);
+  assert.equal(next(29001), 1);
+  assert.equal(next(0), 1);
+  assert.equal(next(30000), 0);
+  assert.equal(next(30000), 30);
+  assert.equal(selfHostedRetry({ ...route }, 30000), 0);
+  assert.equal(next(900000), 0);
+  assert.equal(next(900000), 0);
+  assert.equal(next(900000), 30);
+});
+
+test("self-hosted HTTP and WebSocket admissions share starts and connection slots after authentication", async (t) => {
+  const host = "app.example.test";
+  const route = {
+    service: {
+      host,
+      port: 3000,
+      websocketPath: "/events",
+      requestLimits: { concurrency: 1, perMinute: 1, burst: 2 },
+    },
+    active: () => true,
+    epoch: () => 1,
+    issuedAfter: () => 0,
+    connections: new Set(),
+    owned: async () => false,
+  };
+  const verify = async (token) => {
+    if (token !== "valid") throw Error("denied");
+    return Date.now() + 10000;
+  };
+  const server = gateway([route], verify);
+  // Keep the handshake in flight. No listener, TCP or application bytes.
+  const connected = Promise.withResolvers();
+  const upstream = Object.assign(new EventEmitter(), { destroy() {} });
+  const connect = t.mock.method(net, "connect", () => {
+    connected.resolve();
+    return upstream;
+  });
+  function peer() {
+    return Object.assign(new EventEmitter(), {
+      destroy() {
+        this.destroyed = true;
+        this.emit("close");
+      },
+      end(text, done) {
+        this.reply = text;
+        done();
+      },
+    });
+  }
+  const request = (socket, token) => ({
+    method: "GET",
+    url: "/events",
+    socket,
+    headersDistinct: { host: [host] },
+    headers: {
+      host,
+      origin: "https://" + host,
+      upgrade: "websocket",
+      "cf-access-jwt-assertion": token,
+    },
+  });
+  const open = (token) => {
+    const socket = peer();
+    const closed = once(socket, "close");
+    server.emit("upgrade", request(socket, token), socket, Buffer.alloc(0));
+    return { socket, closed };
+  };
+  function get(token, handler = server) {
+    const socket = peer();
+    const req = request(socket, token);
+    delete req.headers.upgrade;
+    return new Promise((resolve, reject) => {
+      handler.emit("request", req, {
+        writeHead(code, headers) {
+          resolve([code, headers["retry-after"]]);
+        },
+        setHeader() {},
+        end() {
+          socket.destroy();
+        },
+        destroy() {
+          socket.destroy();
+          reject(Error("unexpected close"));
+        },
+      });
+    });
+  }
+  const refused = open("invalid");
+  await refused.closed;
+  assert.equal(refused.socket.reply, undefined);
+  assert.deepEqual(await get("invalid"), [403, undefined]);
+  const first = open("valid");
+  await connected.promise;
+  assert.equal(route.connections.size, 1);
+  assert.deepEqual(await get("valid"), [429, "1"]);
+  upstream.emit("connect");
+  await first.closed;
+  assert.equal(route.connections.size, 0);
+  assert.equal(connect.mock.callCount(), 1);
+  // The failed upstream proof still consumed a start. Use an in-memory
+  // response for the remaining HTTP start, then verify shared exhaustion.
+  route.render = (_req, res) => {
+    res.writeHead(200, {});
+    res.end();
+  };
+  assert.deepEqual(await get("valid"), [200, undefined]);
+  assert.deepEqual(await get("valid"), [429, "60"]);
+  const limited = open("valid");
+  await limited.closed;
+  assert.match(limited.socket.reply, /^HTTP\/1\.1 429 Too Many Requests\r\n/);
+  assert.match(limited.socket.reply, /\r\nRetry-After: 60\r\n/);
+  assert.equal(connect.mock.callCount(), 1);
+  const cloud = gateway([route], null, async () => ({
+    until: Date.now() + 10000,
+  }));
+  assert.deepEqual(await get("valid", cloud), [200, undefined]);
+  assert.equal(route.connections.size, 0);
 });

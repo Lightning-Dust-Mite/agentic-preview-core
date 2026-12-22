@@ -1,4 +1,5 @@
 import net from "node:net";
+import { selfHostedRetry } from "./registry.js";
 import { once } from "node:events";
 import { WebSocket, WebSocketServer } from "ws";
 
@@ -148,10 +149,19 @@ export async function upgrade(routes, verify, req, peer, head, managed) {
     peer.destroyed ||
     epoch !== route.epoch() ||
     !route.active() ||
-    until <= Date.now() ||
-    route.connections.size >= 32
+    until <= Date.now()
   )
     return peer.destroy();
+  const retry = !managed && selfHostedRetry(route);
+  if (retry)
+    return peer.end(
+      "HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\nCache-Control: no-store\r\n" +
+        "Retry-After: " +
+        retry +
+        "\r\nContent-Length: 0\r\n\r\n",
+      () => peer.destroy(),
+    );
+  if (route.connections.size >= 32) return peer.destroy();
   route.connections.add(peer);
   const { port } = route.service;
   const socket = net.connect({ host: "127.0.0.1", port });

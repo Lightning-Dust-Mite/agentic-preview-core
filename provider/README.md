@@ -58,6 +58,18 @@ The JSON object has these fields.
 
 For a live service, supply `name`, `host`, `reviewers` (lowercase email array), `root` (absolute working directory), `pid`, `port` and `seconds`. For a pinned static tree replace PID and port with `revision` and `folder`. The root, service and process must be independently trusted. The helper does not inspect application content.
 
+### Optional request limits
+
+To protect a busy local app, merge this setting into its service object before setup.
+
+```json
+{ "requestLimits": { "concurrency": 8, "perMinute": 600, "burst": 20 } }
+```
+
+This example allows eight open requests and an initial burst of 20. The allowance refills at ten requests per second. HTTP requests and WebSocket handshakes share the same per-service limits across all reviewers. Each accepted start counts even if the app fails. An open socket holds a slot until it closes. If a request reaches one of these limits, the connector returns HTTP 429 with a Retry-After hint in seconds. The connector does not queue or retry them.
+
+Specify all three integers together. Concurrency accepts 1 to 32, perMinute 1 to 60000 and burst 1 to 1024. Omit the field to keep the existing connection limits without a rate limit. Restarting the connector resets the bucket. These local controls do not limit transferred bytes or provider charges.
+
 ## Preview
 
 The connector needs room for a private Unix socket under `~/.preview-local`. If you see `SOCKET_PATH_TOO_LONG`, use a private owner account with a shorter home path (up to 58 bytes on macOS or 62 on Linux). Changing project directories will not shorten this path. Keep the original home available for rollback and offline history. Never move credentials into a shared directory.
