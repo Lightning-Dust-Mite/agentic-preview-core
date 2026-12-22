@@ -152,7 +152,7 @@ export async function upgrade(routes, verify, req, peer, head, managed) {
     until <= Date.now()
   )
     return peer.destroy();
-  const retry = !managed && selfHostedRetry(route);
+  const retry = !managed && selfHostedRetry(route, performance.now(), peer);
   if (retry)
     return peer.end(
       "HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\nCache-Control: no-store\r\n" +

@@ -35,9 +35,15 @@ const base = z.strictObject({
   requestLimits: z
     .strictObject({
       concurrency: z.int().min(1).max(32),
+      webSockets: z.int().min(1).max(32).optional(),
       perMinute: z.int().min(1).max(60000),
       burst: z.int().min(1).max(1024),
     })
+    .refine(
+      (limits) =>
+        limits.webSockets === undefined ||
+        limits.webSockets <= limits.concurrency,
+    )
     .optional(),
 });
 export const config = z
@@ -67,6 +73,11 @@ export const config = z
       )
       .min(1),
   })
+  .refine(({ services }) =>
+    services.every(
+      (s) => s.requestLimits?.webSockets === undefined || !!s.websocketPath,
+    ),
+  )
   .refine(({ services: s }) =>
     ["host", "aud", "port", "name"].every((k) => {
       const assigned = s.map((x) => x[k]).filter((x) => x !== undefined);
@@ -77,7 +88,10 @@ export const config = z
 // before reserving their shared connection slot, without yielding. One
 // request costs 60,000 units, so a rate of N/minute earns N units per ms.
 const buckets = new WeakMap();
-export function selfHostedRetry(route, now = performance.now()) {
+// Count only peers that still occupy a slot on this route. Its connection
+// set is bounded at 32 and already handles disconnects and revocation.
+const upgrades = new WeakSet();
+export function selfHostedRetry(route, now = performance.now(), upgradePeer) {
   const limits = route.service.requestLimits;
   if (!limits) return 0;
   const { concurrency, perMinute, burst } = limits;
@@ -90,6 +104,13 @@ export function selfHostedRetry(route, now = performance.now()) {
   if (bucket.units < 60000)
     return Math.ceil((60000 - bucket.units) / (1000 * perMinute));
   if (route.connections.size >= concurrency) return 1;
+  if (upgradePeer && limits.webSockets !== undefined) {
+    let remaining = limits.webSockets;
+    for (const peer of route.connections) {
+      if (upgrades.has(peer) && --remaining === 0) return 1;
+    }
+    upgrades.add(upgradePeer);
+  }
   bucket.units -= 60000;
   return 0;
 }

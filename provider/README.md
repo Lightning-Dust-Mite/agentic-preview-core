@@ -68,7 +68,9 @@ To protect a busy local app, merge this setting into its service object before s
 
 This example allows eight open requests and an initial burst of 20. The allowance refills at ten requests per second. HTTP requests and WebSocket handshakes share the same per-service limits across all reviewers. Each accepted start counts even if the app fails. An open socket holds a slot until it closes. If a request reaches one of these limits, the connector returns HTTP 429 with a Retry-After hint in seconds. The connector does not queue or retry them.
 
-Specify all three integers together. Concurrency accepts 1 to 32, perMinute 1 to 60000 and burst 1 to 1024. Omit the field to keep the existing connection limits without a rate limit. Restarting the connector resets the bucket. These local controls do not limit transferred bytes or provider charges.
+For a live service with an authorized `websocketPath`, add `"webSockets": 2` inside `requestLimits` to let up to two of those eight slots carry WebSockets. This leaves room for HTTP even when both sockets stay open. HTTP can use all eight slots when there are no sockets. A handshake occupies a slot as soon as it is admitted. A refused upgrade consumes no start. The optional ceiling must be a positive integer at most equal to `concurrency`. Omit it to share every slot. It does not enable a WebSocket path.
+
+Specify `concurrency`, `perMinute` and `burst` together. Concurrency accepts 1 to 32, perMinute 1 to 60000 and burst 1 to 1024. Omit the field to keep the existing connection limits without a rate limit. Restarting the connector resets the bucket. These local controls do not limit transferred bytes or provider charges.
 
 ## Preview
 

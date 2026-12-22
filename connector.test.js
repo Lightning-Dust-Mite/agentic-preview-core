@@ -553,7 +553,7 @@ test("only an unavailable managed redemption maps to a temporary failure", async
 });
 
 test("self-hosted limits reject partial, fractional and unbounded settings", () => {
-  const valid = (requestLimits) =>
+  const valid = (requestLimits, websocketPath) =>
     config.safeParse({
       team: "fixture",
       services: [
@@ -567,6 +567,7 @@ test("self-hosted limits reject partial, fractional and unbounded settings", () 
           host: "app.example.test",
           reviewers: ["r@example.test"],
           requestLimits,
+          websocketPath,
         },
       ],
     }).success;
@@ -579,6 +580,11 @@ test("self-hosted limits reject partial, fractional and unbounded settings", () 
     }
   }
   assert(!valid({ ...max, queue: 1 }));
+  assert(valid({ ...max, webSockets: 1 }, "/events"));
+  assert(!valid({ ...max, webSockets: 1 }));
+  for (const webSockets of [0, 1.5, 3, "1", null]) {
+    assert(!valid({ ...max, concurrency: 2, webSockets }, "/events"));
+  }
 });
 
 test("self-hosted refill is bounded, monotonic and separate for each service", () => {
@@ -706,3 +712,88 @@ test("self-hosted HTTP and WebSocket admissions share starts and connection slot
   assert.deepEqual(await get("valid", cloud), [200, undefined]);
   assert.equal(route.connections.size, 0);
 });
+
+test(
+  "self-hosted WebSocket ceiling leaves capacity for HTTP across concurrent upgrades",
+  { timeout: 15000 },
+  async (t) => {
+    const { WebSocket, WebSocketServer } = await import("ws");
+    const app = http.createServer((_req, res) => res.end("response"));
+    const port = await listen(t, app);
+    const echo = new WebSocketServer({ server: app });
+    t.after(() => {
+      for (const client of echo.clients) client.terminate();
+      echo.close();
+    });
+    let upgrades = 0;
+    echo.on("connection", (ws) => {
+      upgrades++;
+      ws.on("message", (message) => ws.send(message));
+    });
+    const host = "live.example.test";
+    const route = await register({
+      name: "live",
+      host,
+      websocketPath: "/events",
+      port,
+      pid: process.pid,
+      root: process.cwd(),
+      seconds: 60,
+      reviewers: ["test@example.org"],
+      requestLimits: { concurrency: 2, webSockets: 1, perMinute: 1, burst: 3 },
+    });
+    await route.action("publish");
+    t.after(() => route.stop());
+    const proxy = gateway([route], async (token) => {
+      assert.equal(token, "allowed");
+      return Date.now() + 60000;
+    });
+    const local = await listen(t, proxy);
+    const headers = { host, "cf-access-jwt-assertion": "allowed" };
+    function open() {
+      const ws = new WebSocket("ws://127.0.0.1:" + local + "/events", {
+        headers,
+        origin: "https://" + host,
+      });
+      t.after(() => ws.terminate());
+      return new Promise((resolve, reject) => {
+        ws.once("error", reject);
+        ws.once("open", () => resolve(ws));
+        ws.once("unexpected-response", (_req, res) => {
+          res.resume();
+          ws.terminate();
+          resolve([res.statusCode, res.headers["retry-after"]]);
+        });
+      });
+    }
+    const pair = await Promise.all([open(), open()]);
+    const first = pair.find((x) => x instanceof WebSocket);
+    assert(first);
+    assert.deepEqual(pair.find(Array.isArray), [429, "1"]);
+    assert.equal(upgrades, 1);
+    const get = () =>
+      new Promise((resolve, reject) => {
+        http
+          .get({ host: "127.0.0.1", port: local, headers }, (res) => {
+            res.resume();
+            res.once("end", () => resolve(res.statusCode));
+          })
+          .once("error", reject);
+      });
+    assert.equal(await get(), 200);
+    const closed = once(first, "close");
+    first.close();
+    await closed;
+    for (let i = 0; i < 100 && route.connections.size; i++)
+      await new Promise((r) => setTimeout(r, 10));
+    assert.equal(route.connections.size, 0);
+    const next = await open();
+    assert(next instanceof WebSocket);
+    assert.equal(upgrades, 2);
+    const echoed = once(next, "message");
+    next.send("still live");
+    assert.equal(String((await echoed)[0]), "still live");
+    // Only accepted starts consumed tokens, including the replacement socket.
+    assert.equal(await get(), 429);
+  },
+);
