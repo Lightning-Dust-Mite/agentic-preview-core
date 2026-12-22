@@ -32,6 +32,13 @@ const base = z.strictObject({
   reviewers: z.array(z.email()).min(1),
   root: z.string().startsWith("/"),
   seconds: z.int().min(1).max(86400),
+  requestLimits: z
+    .strictObject({
+      concurrency: z.int().min(1).max(32),
+      perMinute: z.int().min(1).max(60000),
+      burst: z.int().min(1).max(1024),
+    })
+    .optional(),
 });
 export const config = z
   .strictObject({
@@ -66,6 +73,27 @@ export const config = z
       return new Set(assigned).size === assigned.length;
     }),
   );
+// Self-hosted only. HTTP and upgrade handlers consume a start immediately
+// before reserving their shared connection slot, without yielding. One
+// request costs 60,000 units, so a rate of N/minute earns N units per ms.
+const buckets = new WeakMap();
+export function selfHostedRetry(route, now = performance.now()) {
+  const limits = route.service.requestLimits;
+  if (!limits) return 0;
+  const { concurrency, perMinute, burst } = limits;
+  const capacity = burst * 60000;
+  const bucket = buckets.get(route) ?? { at: now, units: capacity };
+  const elapsed = Math.max(0, now - bucket.at);
+  bucket.at += elapsed;
+  bucket.units = Math.min(capacity, bucket.units + elapsed * perMinute);
+  buckets.set(route, bucket);
+  if (bucket.units < 60000)
+    return Math.ceil((60000 - bucket.units) / (1000 * perMinute));
+  if (route.connections.size >= concurrency) return 1;
+  bucket.units -= 60000;
+  return 0;
+}
+
 export function checkDir(dir) {
   const s = lstatSync(dir);
   if (!s.isDirectory() || s.uid !== process.getuid() || s.mode & 0o077)

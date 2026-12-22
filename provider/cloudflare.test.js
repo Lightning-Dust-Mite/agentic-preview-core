@@ -25,6 +25,9 @@ const c = owner.parse({
     port: 3000 + i,
     pid: 321 + i,
     seconds: 90,
+    ...(i === 0
+      ? { requestLimits: { concurrency: 8, perMinute: 600, burst: 20 } }
+      : {}),
   })),
 });
 
@@ -157,6 +160,12 @@ test("two hosts, one device, separate Access audiences, DNS last, scoped rollbac
     });
   }
   assert.notEqual(connector.services[0].aud, connector.services[1].aud);
+  assert.deepEqual(
+    connector.services[0].requestLimits,
+    c.services[0].requestLimits,
+  );
+  assert.equal(connector.services[1].requestLimits, undefined);
+  assert(!JSON.stringify(calls).includes("requestLimits"));
   const tunnel = [...db.values()][0];
   tunnel.status = "healthy";
   await assert.rejects(rollback(c, api, state, save), /STOP_TUNNEL_FIRST/);
