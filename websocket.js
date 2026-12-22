@@ -1,5 +1,5 @@
 import net from "node:net";
-import { selfHostedRetry } from "./registry.js";
+import { selfHostedRetry, verifyViewer } from "./registry.js";
 import { once } from "node:events";
 import { WebSocket, WebSocketServer } from "ws";
 
@@ -109,7 +109,7 @@ export async function upgrade(routes, verify, req, peer, head, managed) {
   )
     return peer.destroy();
   const epoch = route.epoch();
-  let until, consume, current;
+  let until, reviewer, consume, current;
   if (managed) {
     // Claim before redemption so parallel handshakes cannot share a route.
     occupied.add(route);
@@ -139,11 +139,11 @@ export async function upgrade(routes, verify, req, peer, head, managed) {
       --messages >= 0 &&
       (left -= length) >= 0;
   } else {
-    until = await verify(
+    ({ until, reviewer } = await verifyViewer(
+      verify,
       h["cf-access-jwt-assertion"],
-      route.service,
-      route.issuedAfter(),
-    );
+      route,
+    ));
   }
   if (
     peer.destroyed ||
@@ -152,7 +152,9 @@ export async function upgrade(routes, verify, req, peer, head, managed) {
     until <= Date.now()
   )
     return peer.destroy();
-  const retry = !managed && selfHostedRetry(route, performance.now(), peer);
+  const retry =
+    !managed &&
+    selfHostedRetry(route, performance.now(), peer, { peer, reviewer });
   if (retry)
     return peer.end(
       "HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\nCache-Control: no-store\r\n" +

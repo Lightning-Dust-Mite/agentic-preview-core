@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { appResponse } from "./app-cookies.js";
 import { upgrade } from "./websocket.js";
-import { selfHostedRetry } from "./registry.js";
+import { selfHostedRetry, verifyViewer } from "./registry.js";
 import http from "node:http";
 import net from "node:net";
 import { createRemoteJWKSet, jwtVerify } from "jose";
@@ -31,7 +31,10 @@ export function access(team, keys) {
       !service.reviewers.includes(payload.email)
     )
       throw Error("DENIED");
-    return payload.exp * 1000;
+    const until = payload.exp * 1000;
+    return service.requestLimits?.perReviewer
+      ? { until, reviewer: payload.email }
+      : until;
   };
 }
 const allow = [
@@ -167,6 +170,7 @@ export function gateway(routes, verify, managed) {
       return reject(429, !managed && s.requestLimits ? 1 : undefined);
     const epoch = route.epoch();
     let until,
+      reviewer,
       current,
       app,
       budget = Infinity;
@@ -177,11 +181,11 @@ export function gateway(routes, verify, managed) {
           req,
         ));
       else
-        until = await verify(
+        ({ until, reviewer } = await verifyViewer(
+          verify,
           h["cf-access-jwt-assertion"],
-          s,
-          route.issuedAfter(),
-        );
+          route,
+        ));
     } catch (error) {
       return reject(managed && error instanceof RedeemUnavailable ? 503 : 403);
     }
@@ -191,7 +195,9 @@ export function gateway(routes, verify, managed) {
       return reject(403);
     const peer = req.socket;
     if (peer.destroyed) return;
-    const retry = !managed && selfHostedRetry(route);
+    const retry =
+      !managed &&
+      selfHostedRetry(route, performance.now(), undefined, { peer, reviewer });
     if (retry) return reject(429, retry);
     route.connections.add(peer);
     let upstream;
