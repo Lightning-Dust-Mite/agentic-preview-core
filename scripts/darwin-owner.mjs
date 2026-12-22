@@ -86,3 +86,72 @@ try {
   accepted.destroy();
   app.close();
 }
+
+// A busy app may leave a connected socket in the kernel queue. Release the
+// fixture only after the real helper has failed to see that peer twice.
+const { Worker } = await import("node:worker_threads");
+const gate = new Int32Array(new SharedArrayBuffer(4));
+const busy = new Worker(
+  `
+    const { parentPort, workerData } = require("node:worker_threads");
+    const app = require("node:net").createServer();
+    app.listen(0, "127.0.0.1", () => {
+      parentPort.postMessage(app.address().port);
+      Atomics.wait(workerData, 0, 0, 10000);
+    });
+  `,
+  { eval: true, workerData: gate },
+);
+let peer;
+try {
+  const [appPort] = await once(busy, "message", {
+    signal: AbortSignal.timeout(5000),
+  });
+  const route = await register({
+    name: "busy",
+    host: "busy.example.test",
+    pid: process.pid,
+    port: appPort,
+    root,
+    seconds: 90,
+    reviewers: ["device"],
+  });
+  assert.equal((await route.action("publish")).state, "published");
+  peer = connect(appPort, "127.0.0.1");
+  await once(peer, "connect");
+  const spawn = ChildProcess.prototype.spawn;
+  let checks = 0;
+  const hook = mock.method(ChildProcess.prototype, "spawn", function (options) {
+    if (options.file === join(product, "darwin-owner")) {
+      this.once("close", () => {
+        if (++checks === 2) {
+          Atomics.store(gate, 0, 1);
+          Atomics.notify(gate, 0);
+        }
+      });
+    }
+    return spawn.call(this, options);
+  });
+  try {
+    const seen = await connectedChecks()(
+      route,
+      route.epoch(),
+      peer.localPort,
+      peer,
+    );
+    assert.equal(
+      seen,
+      true,
+      "a delayed accept must receive a fresh ownership check",
+    );
+    assert(checks >= 3 && checks <= 6);
+  } finally {
+    hook.mock.restore();
+    route.stop();
+  }
+} finally {
+  Atomics.store(gate, 0, 1);
+  Atomics.notify(gate, 0);
+  peer?.destroy();
+  await busy.terminate();
+}

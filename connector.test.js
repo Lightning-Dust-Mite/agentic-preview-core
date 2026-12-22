@@ -797,3 +797,73 @@ test(
     assert.equal(await get(), 429);
   },
 );
+
+test("a busy listener retries only live, unconfirmed peers", async () => {
+  const check = connectedChecks();
+  const gone = new EventEmitter();
+  const calls = [];
+  const route = {
+    retryMissingPeers: true,
+    epoch: () => 1,
+    active: () => true,
+    async owned(ports) {
+      calls.push(ports);
+      if (calls.length === 1) {
+        gone.emit("close");
+        return new Set([50101]);
+      }
+      return new Set([50103]);
+    },
+  };
+  const first = check(route, 1, 50101);
+  const cancelled = check(route, 1, 50102, gone);
+  const later = check(route, 1, 50103);
+  assert.equal(await first, true);
+  assert.equal(calls.length, 1);
+  assert.equal(await cancelled, false);
+  assert.equal(await later, true);
+  assert.deepEqual(calls, [[50101, 50102, 50103], [50103]]);
+  assert.equal(gone.listenerCount("close"), 0);
+});
+
+test("a fresh proof cannot admit an old generation or a closed peer", async () => {
+  for (const event of ["republish", "close", "inactive"]) {
+    let epoch = 1,
+      active = true,
+      calls = 0;
+    const peer = new EventEmitter();
+    const route = {
+      retryMissingPeers: true,
+      epoch: () => epoch,
+      active: () => active,
+      async owned(ports) {
+        if (++calls === 1) return new Set();
+        if (event === "republish") epoch++;
+        if (event === "close") peer.emit("close");
+        if (event === "inactive") active = false;
+        return new Set(ports);
+      },
+    };
+    assert.equal(await connectedChecks()(route, epoch, 50101, peer), false);
+    assert.equal(calls, 2);
+    assert.equal(peer.listenerCount("close"), 0);
+  }
+});
+
+test("failed ownership and exhausted accept waits never admit a peer", async () => {
+  for (const result of [false, new Set()]) {
+    let calls = 0;
+    const route = {
+      retryMissingPeers: true,
+      epoch: () => 1,
+      active: () => true,
+      async owned() {
+        calls++;
+        return result;
+      },
+    };
+    assert.equal(await connectedChecks()(route, 1, 50101), false);
+    assert(calls >= 1 && calls <= 6);
+    if (!result) assert.equal(calls, 1);
+  }
+});

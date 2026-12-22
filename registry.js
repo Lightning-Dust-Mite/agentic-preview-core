@@ -1,4 +1,3 @@
-import { setTimeout as delay } from "node:timers/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
@@ -463,25 +462,19 @@ export async function register(service, journal) {
         const ports = peers.filter(
           (p) => Number.isInteger(p) && p > 0 && p <= 65535,
         );
-        for (let attempt = 0; attempt < 2; attempt++) {
-          const [observed, branch] = await Promise.all([
-            processStamp(service, ports),
-            service.pairedBranch === undefined
-              ? undefined
-              : connectedBranch(service.root, service.pairedBranch, git),
-          ]);
-          if (
-            observed.started !== stamp ||
-            branch !== service.pairedBranch ||
-            !matchesRoot()
-          )
-            throw Error("OWNER_MISMATCH");
-          if (attempt || observed.accepted.size === ports.length)
-            return observed.accepted;
-          // The TCP handshake can complete before the app calls accept.
-          // Retry once, then deny only peers with no matching descriptor.
-          await delay(10);
-        }
+        const [proof, branch] = await Promise.all([
+          processStamp(service, ports),
+          service.pairedBranch === undefined
+            ? undefined
+            : connectedBranch(service.root, service.pairedBranch, git),
+        ]);
+        if (
+          proof.started !== stamp ||
+          branch !== service.pairedBranch ||
+          !matchesRoot()
+        )
+          throw Error("OWNER_MISMATCH");
+        return proof.accepted;
       }
       if (stamp && (await processStamp(service)).started !== stamp)
         throw Error("OWNER_MISMATCH");
@@ -596,6 +589,7 @@ export async function register(service, journal) {
     issuedAfter: () => issuedAfter,
     render,
     service,
+    retryMissingPeers: !!stamp,
     owned,
     active,
     action,
