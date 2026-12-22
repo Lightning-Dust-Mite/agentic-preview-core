@@ -24,6 +24,10 @@ export const domain = z
   .string()
   .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/)
   .max(253);
+const starts = z.strictObject({
+  perMinute: z.int().min(1).max(60000),
+  burst: z.int().min(1).max(1024),
+});
 const base = z.strictObject({
   name: id,
   host: domain,
@@ -36,11 +40,14 @@ const base = z.strictObject({
       concurrency: z.int().min(1).max(32),
       perReviewer: z.int().min(1).max(32).optional(),
       webSockets: z.int().min(1).max(32).optional(),
-      perMinute: z.int().min(1).max(60000),
-      burst: z.int().min(1).max(1024),
+      ...starts.shape,
+      reviewerStarts: starts.optional(),
     })
     .refine(
       (limits) =>
+        (!limits.reviewerStarts ||
+          (limits.reviewerStarts.perMinute <= limits.perMinute &&
+            limits.reviewerStarts.burst <= limits.burst)) &&
         (limits.perReviewer === undefined ||
           limits.perReviewer <= limits.concurrency) &&
         (limits.webSockets === undefined ||
@@ -95,11 +102,34 @@ const buckets = new WeakMap();
 const upgrades = new WeakSet();
 const reviewers = new WeakMap();
 
+function refill(map, key, { burst, perMinute }, now) {
+  const capacity = burst * 60000;
+  let bucket = map.get(key);
+  if (!bucket) {
+    bucket = { at: now, units: capacity };
+    map.set(key, bucket);
+  }
+  const elapsed = Math.max(0, now - bucket.at);
+  bucket.at += elapsed;
+  bucket.units = Math.min(capacity, bucket.units + elapsed * perMinute);
+  return bucket;
+}
+function retrySeconds(bucket, limits) {
+  return Math.max(
+    0,
+    Math.ceil((60000 - bucket.units) / (1000 * limits.perMinute)),
+  );
+}
+
+export function needsReviewer({ requestLimits: limits }) {
+  return !!(limits?.perReviewer || limits?.reviewerStarts);
+}
+
 // Keep the authenticated identity local. Only a configured per-reviewer
 // ceiling needs a binding. Never infer one from an address or a header.
 export async function verifyViewer(verify, token, route) {
   const result = await verify(token, route.service, route.issuedAfter());
-  if (!route.service.requestLimits?.perReviewer) return { until: result };
+  if (!needsReviewer(route.service)) return { until: result };
   if (
     !route.service.reviewers.includes(result?.reviewer) ||
     !Number.isSafeInteger(result.until)
@@ -116,19 +146,28 @@ export function selfHostedRetry(
 ) {
   const limits = route.service.requestLimits;
   if (!limits) return 0;
-  const { concurrency, perMinute, burst } = limits;
-  const capacity = burst * 60000;
-  const bucket = buckets.get(route) ?? { at: now, units: capacity };
-  const elapsed = Math.max(0, now - bucket.at);
-  bucket.at += elapsed;
-  bucket.units = Math.min(capacity, bucket.units + elapsed * perMinute);
-  buckets.set(route, bucket);
-  if (bucket.units < 60000)
-    return Math.ceil((60000 - bucket.units) / (1000 * perMinute));
+  const { concurrency, reviewerStarts } = limits;
+  if (
+    needsReviewer(route.service) &&
+    (!viewer?.peer ||
+      !viewer.reviewer ||
+      route.connections.has(viewer.peer) ||
+      !route.service.reviewers.includes(viewer.reviewer))
+  )
+    return 1;
+  const bucket = refill(buckets, route, limits, now);
+  let retry = retrySeconds(bucket, limits);
+  let personal;
+  if (reviewerStarts) {
+    // The allowlist bounds this map. Closing or reopening a connection
+    // cannot refill it. Both transports spend from the same route.
+    bucket.byReviewer ??= new Map();
+    personal = refill(bucket.byReviewer, viewer.reviewer, reviewerStarts, now);
+    retry = Math.max(retry, retrySeconds(personal, reviewerStarts));
+  }
+  if (retry) return retry;
   if (route.connections.size >= concurrency) return 1;
   if (limits.perReviewer) {
-    if (!viewer?.peer || !viewer.reviewer || route.connections.has(viewer.peer))
-      return 1;
     let remaining = limits.perReviewer;
     for (const peer of route.connections) {
       if (reviewers.get(peer) === viewer.reviewer && --remaining === 0)
@@ -143,6 +182,8 @@ export function selfHostedRetry(
     upgrades.add(upgradePeer);
   }
   if (limits.perReviewer) reviewers.set(viewer.peer, viewer.reviewer);
+  // No await between checking both balances and committing admission.
+  if (personal) personal.units -= 60000;
   bucket.units -= 60000;
   return 0;
 }

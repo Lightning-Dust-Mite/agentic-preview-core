@@ -36,6 +36,7 @@ const c = owner.parse({
             burst: 20,
             webSockets: 2,
             perReviewer: 7,
+            reviewerStarts: { perMinute: 300, burst: 10 },
           },
         }
       : {}),
@@ -207,6 +208,7 @@ test("two hosts, one device, separate Access audiences, DNS last, scoped rollbac
   );
   assert.equal(connector.services[1].requestLimits, undefined);
   assert(!JSON.stringify(calls).includes("requestLimits"));
+  assert(!JSON.stringify(calls).includes("reviewerStarts"));
   const tunnel = [...db.values()][0];
   tunnel.status = "healthy";
   await assert.rejects(rollback(c, api, state, save), /STOP_TUNNEL_FIRST/);
