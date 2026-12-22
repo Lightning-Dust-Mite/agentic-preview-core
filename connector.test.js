@@ -598,6 +598,15 @@ test("self-hosted limits reject partial, fractional and unbounded settings", () 
   for (const perReviewer of [0, 1.5, 3, "1", null])
     assert(!valid({ ...max, concurrency: 2, perReviewer }));
   assert(valid({ ...max, webSockets: 1 }, "/events"));
+  const shared = { ...max, webSockets: 2, reviewerWebSockets: 1 };
+  assert(valid(shared, "/events"));
+  assert(!valid(shared));
+  assert(!valid({ ...max, reviewerWebSockets: 1 }, "/events"));
+  assert(
+    !valid({ ...shared, perReviewer: 1, reviewerWebSockets: 2 }, "/events"),
+  );
+  for (const reviewerWebSockets of [0, 1.5, 3, "1", null])
+    assert(!valid({ ...shared, reviewerWebSockets }, "/events"));
   assert(!valid({ ...max, webSockets: 1 }));
   for (const webSockets of [0, 1.5, 3, "1", null]) {
     assert(!valid({ ...max, concurrency: 2, webSockets }, "/events"));
@@ -1028,3 +1037,37 @@ async function reviewerTraffic(t, limitStarts) {
   }
   assert.equal((await get(reviewers[1]))[0], 429);
 }
+
+test("a second tab cannot occupy the other reviewer's update slot or spend its start", () => {
+  const service = {
+    reviewers: ["a", "b", "c"],
+    requestLimits: {
+      concurrency: 4,
+      webSockets: 2,
+      reviewerWebSockets: 1,
+      perMinute: 1,
+      burst: 4,
+    },
+  };
+  const route = { service, connections: new Set() };
+  function admit(reviewer, socket = true) {
+    const peer = {};
+    const delay = selfHostedRetry(route, 0, socket ? peer : undefined, {
+      peer,
+      reviewer,
+    });
+    if (!delay) route.connections.add(peer);
+    return delay;
+  }
+  assert.equal(selfHostedRetry(route, 0, {}, { peer: {}, reviewer: "a" }), 1);
+  assert.equal(admit(undefined), 1);
+  assert.equal(admit("a", false), 0);
+  assert.equal(admit("a"), 0);
+  assert.equal(admit("a"), 1);
+  assert.equal(admit("b"), 0);
+  assert.equal(admit("c"), 1);
+  const [, firstSocket] = route.connections;
+  route.connections.delete(firstSocket);
+  assert.equal(admit("a"), 0);
+  assert.equal(admit("c", false), 60);
+});
