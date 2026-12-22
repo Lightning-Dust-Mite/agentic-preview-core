@@ -35,6 +35,7 @@ const c = owner.parse({
             perMinute: 600,
             burst: 20,
             webSockets: 2,
+            perReviewer: 7,
           },
         }
       : {}),

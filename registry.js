@@ -34,14 +34,17 @@ const base = z.strictObject({
   requestLimits: z
     .strictObject({
       concurrency: z.int().min(1).max(32),
+      perReviewer: z.int().min(1).max(32).optional(),
       webSockets: z.int().min(1).max(32).optional(),
       perMinute: z.int().min(1).max(60000),
       burst: z.int().min(1).max(1024),
     })
     .refine(
       (limits) =>
-        limits.webSockets === undefined ||
-        limits.webSockets <= limits.concurrency,
+        (limits.perReviewer === undefined ||
+          limits.perReviewer <= limits.concurrency) &&
+        (limits.webSockets === undefined ||
+          limits.webSockets <= limits.concurrency),
     )
     .optional(),
 });
@@ -90,7 +93,27 @@ const buckets = new WeakMap();
 // Count only peers that still occupy a slot on this route. Its connection
 // set is bounded at 32 and already handles disconnects and revocation.
 const upgrades = new WeakSet();
-export function selfHostedRetry(route, now = performance.now(), upgradePeer) {
+const reviewers = new WeakMap();
+
+// Keep the authenticated identity local. Only a configured per-reviewer
+// ceiling needs a binding. Never infer one from an address or a header.
+export async function verifyViewer(verify, token, route) {
+  const result = await verify(token, route.service, route.issuedAfter());
+  if (!route.service.requestLimits?.perReviewer) return { until: result };
+  if (
+    !route.service.reviewers.includes(result?.reviewer) ||
+    !Number.isSafeInteger(result.until)
+  )
+    throw Error("DENIED");
+  return result;
+}
+
+export function selfHostedRetry(
+  route,
+  now = performance.now(),
+  upgradePeer,
+  viewer,
+) {
   const limits = route.service.requestLimits;
   if (!limits) return 0;
   const { concurrency, perMinute, burst } = limits;
@@ -103,6 +126,15 @@ export function selfHostedRetry(route, now = performance.now(), upgradePeer) {
   if (bucket.units < 60000)
     return Math.ceil((60000 - bucket.units) / (1000 * perMinute));
   if (route.connections.size >= concurrency) return 1;
+  if (limits.perReviewer) {
+    if (!viewer?.peer || !viewer.reviewer || route.connections.has(viewer.peer))
+      return 1;
+    let remaining = limits.perReviewer;
+    for (const peer of route.connections) {
+      if (reviewers.get(peer) === viewer.reviewer && --remaining === 0)
+        return 1;
+    }
+  }
   if (upgradePeer && limits.webSockets !== undefined) {
     let remaining = limits.webSockets;
     for (const peer of route.connections) {
@@ -110,6 +142,7 @@ export function selfHostedRetry(route, now = performance.now(), upgradePeer) {
     }
     upgrades.add(upgradePeer);
   }
+  if (limits.perReviewer) reviewers.set(viewer.peer, viewer.reviewer);
   bucket.units -= 60000;
   return 0;
 }

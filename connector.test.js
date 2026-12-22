@@ -580,6 +580,9 @@ test("self-hosted limits reject partial, fractional and unbounded settings", () 
     }
   }
   assert(!valid({ ...max, queue: 1 }));
+  assert(valid({ ...max, perReviewer: 32 }));
+  for (const perReviewer of [0, 1.5, 3, "1", null])
+    assert(!valid({ ...max, concurrency: 2, perReviewer }));
   assert(valid({ ...max, webSockets: 1 }, "/events"));
   assert(!valid({ ...max, webSockets: 1 }));
   for (const webSockets of [0, 1.5, 3, "1", null]) {
@@ -867,3 +870,78 @@ test("failed ownership and exhausted accept waits never admit a peer", async () 
     if (!result) assert.equal(calls, 1);
   }
 });
+
+test(
+  "two self-hosted reviewers share one IP and one burst but hold separate connection slots",
+  { timeout: 15000 },
+  async (t) => {
+    const { WebSocket, WebSocketServer } = await import("ws");
+    const { publicKey, privateKey } = await generateKeyPair("RS256");
+    const reviewers = ["first@example.test", "second@example.test"];
+    const host = "demo.example.test",
+      aud = "c".repeat(64);
+    const app = http.createServer((_req, res) => res.end("ok"));
+    const port = await listen(t, app);
+    const sockets = new WebSocketServer({ server: app });
+    t.after(() => {
+      for (const ws of sockets.clients) ws.terminate();
+      sockets.close();
+    });
+    const route = await register({
+      name: "demo",
+      host,
+      aud,
+      root: process.cwd(),
+      pid: process.pid,
+      port,
+      seconds: 90,
+      websocketPath: "/events",
+      reviewers,
+      requestLimits: { concurrency: 2, perReviewer: 1, perMinute: 1, burst: 3 },
+    });
+    await route.action("publish");
+    t.after(() => route.stop());
+    const local = await listen(t, gateway([route], access("demo", publicKey)));
+    async function headers(email, sub) {
+      const jwt = await new SignJWT({ email })
+        .setProtectedHeader({ alg: "RS256" })
+        .setAudience(aud)
+        .setIssuer("https://demo.cloudflareaccess.com")
+        .setIssuedAt()
+        .setExpirationTime("1h")
+        .setSubject(sub)
+        .sign(privateKey);
+      return { host, "cf-access-jwt-assertion": jwt };
+    }
+    async function get(email) {
+      const h = await headers(email, "browser");
+      return new Promise((resolve, reject) =>
+        http
+          .get({ hostname: "127.0.0.1", port: local, headers: h }, (res) => {
+            res.resume();
+            res.once("end", () =>
+              resolve([res.statusCode, res.headers["retry-after"]]),
+            );
+          })
+          .once("error", reject),
+      );
+    }
+    const socket = new WebSocket("ws://127.0.0.1:" + local + "/events", {
+      origin: "https://" + host,
+      headers: await headers(reviewers[0], "socket"),
+    });
+    t.after(() => socket.terminate());
+    await once(socket, "open");
+    assert.deepEqual(await get("unlisted@example.test"), [403, undefined]);
+    assert.deepEqual(await get(reviewers[0]), [429, "1"]);
+    assert.deepEqual(await get(reviewers[1]), [200, undefined]);
+    const closed = once(socket, "close");
+    socket.close();
+    await closed;
+    for (let i = 0; i < 100 && route.connections.size; i++)
+      await new Promise((r) => setTimeout(r, 10));
+    assert.equal(route.connections.size, 0);
+    assert.deepEqual(await get(reviewers[0]), [200, undefined]);
+    assert.equal((await get(reviewers[1]))[0], 429);
+  },
+);
