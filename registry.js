@@ -40,6 +40,7 @@ const base = z.strictObject({
       concurrency: z.int().min(1).max(32),
       perReviewer: z.int().min(1).max(32).optional(),
       webSockets: z.int().min(1).max(32).optional(),
+      reviewerWebSockets: z.int().min(1).max(32).optional(),
       ...starts.shape,
       reviewerStarts: starts.optional(),
     })
@@ -50,6 +51,11 @@ const base = z.strictObject({
             limits.reviewerStarts.burst <= limits.burst)) &&
         (limits.perReviewer === undefined ||
           limits.perReviewer <= limits.concurrency) &&
+        (limits.reviewerWebSockets === undefined ||
+          (limits.webSockets !== undefined &&
+            limits.reviewerWebSockets <= limits.webSockets &&
+            limits.reviewerWebSockets <=
+              (limits.perReviewer ?? limits.concurrency))) &&
         (limits.webSockets === undefined ||
           limits.webSockets <= limits.concurrency),
     )
@@ -122,7 +128,11 @@ function retrySeconds(bucket, limits) {
 }
 
 export function needsReviewer({ requestLimits: limits }) {
-  return !!(limits?.perReviewer || limits?.reviewerStarts);
+  return !!(
+    limits?.perReviewer ||
+    limits?.reviewerStarts ||
+    limits?.reviewerWebSockets
+  );
 }
 
 // Keep the authenticated identity local. Only a configured per-reviewer
@@ -150,6 +160,7 @@ export function selfHostedRetry(
   if (
     needsReviewer(route.service) &&
     (!viewer?.peer ||
+      (upgradePeer && viewer.peer !== upgradePeer) ||
       !viewer.reviewer ||
       route.connections.has(viewer.peer) ||
       !route.service.reviewers.includes(viewer.reviewer))
@@ -176,12 +187,21 @@ export function selfHostedRetry(
   }
   if (upgradePeer && limits.webSockets !== undefined) {
     let remaining = limits.webSockets;
+    let personalSlots = limits.reviewerWebSockets;
     for (const peer of route.connections) {
-      if (upgrades.has(peer) && --remaining === 0) return 1;
+      if (!upgrades.has(peer)) continue;
+      if (--remaining === 0) return 1;
+      if (
+        personalSlots !== undefined &&
+        reviewers.get(peer) === viewer.reviewer &&
+        --personalSlots === 0
+      )
+        return 1;
     }
     upgrades.add(upgradePeer);
   }
-  if (limits.perReviewer) reviewers.set(viewer.peer, viewer.reviewer);
+  if (limits.perReviewer || (upgradePeer && limits.reviewerWebSockets))
+    reviewers.set(viewer.peer, viewer.reviewer);
   // No await between checking both balances and committing admission.
   if (personal) personal.units -= 60000;
   bucket.units -= 60000;
