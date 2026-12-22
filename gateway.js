@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { appResponse } from "./app-cookies.js";
 import { upgrade } from "./websocket.js";
-import { selfHostedRetry, verifyViewer } from "./registry.js";
+import { needsReviewer, selfHostedRetry, verifyViewer } from "./registry.js";
 import http from "node:http";
 import net from "node:net";
 import { createRemoteJWKSet, jwtVerify } from "jose";
@@ -32,9 +32,7 @@ export function access(team, keys) {
     )
       throw Error("DENIED");
     const until = payload.exp * 1000;
-    return service.requestLimits?.perReviewer
-      ? { until, reviewer: payload.email }
-      : until;
+    return needsReviewer(service) ? { until, reviewer: payload.email } : until;
   };
 }
 const allow = [
