@@ -60,13 +60,17 @@ For a live service, supply `name`, `host`, `reviewers` (lowercase email array), 
 
 ### Optional request limits
 
-To protect a busy local app, merge this setting into its service object before setup.
+Count the requests your browser starts during a page load and an immediate reload, including assets and API calls. A burst of 20 can work for a small page but will throttle a fast load of 300 assets. For a single reviewer of a large app, merge this example into the service object before setup only if your app can handle the burst.
 
 ```json
-{ "requestLimits": { "concurrency": 8, "perMinute": 600, "burst": 20 } }
+{ "requestLimits": { "concurrency": 8, "perMinute": 600, "burst": 1024 } }
 ```
 
-This example allows eight open requests and an initial burst of 20. The allowance refills at ten requests per second. HTTP requests and WebSocket handshakes share the same per-service limits across all reviewers. Each accepted start counts even if the app fails. An open socket holds a slot until it closes. If a request reaches one of these limits, the connector returns HTTP 429 with a Retry-After hint in seconds. The connector does not queue or retry them.
+This example allows eight open requests and starts with 1,024 tokens. Two loads of 305 requests each and one WebSocket handshake consume 611 tokens. The bucket refills at ten starts per second up to 1,024. A larger burst cannot sustain a higher rate. Size both limits for all simultaneous reviewers and leave room for background requests.
+
+All services on a connector share a ceiling of 64 incoming connections. Leave headroom for idle connections and upgrades. A connection over that ceiling can close before the connector can send an HTTP response.
+
+HTTP requests and WebSocket handshakes share the same per-service limits across all reviewers. Each accepted start counts even if the app fails. An open socket holds a slot until it closes. If a request reaches one of these limits, the connector returns HTTP 429 with a Retry-After hint in seconds. The connector does not queue or retry them.
 
 For a live service with an authorized `websocketPath`, add `"webSockets": 2` inside `requestLimits` to let up to two of those eight slots carry WebSockets. This leaves room for HTTP even when both sockets stay open. HTTP can use all eight slots when there are no sockets. A handshake occupies a slot as soon as it is admitted. A refused upgrade consumes no start. The optional ceiling must be a positive integer at most equal to `concurrency`. Omit it to share every slot. It does not enable a WebSocket path.
 
