@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
+import { selfHostedRetry } from "../registry.js";
 import { randomUUID, randomBytes } from "node:crypto";
 import {
   owner,
@@ -37,6 +39,36 @@ const c = owner.parse({
         }
       : {}),
   })),
+});
+
+test("documented request limits fit a browser load and reload beside a socket", () => {
+  const guide = readFileSync(new URL("./README.md", import.meta.url), "utf8");
+  const section = guide.split("### Optional request limits")[1];
+  const example = JSON.parse(section.split("```json")[1].split("```")[0]);
+  const { services } = owner.parse({
+    ...c,
+    services: [{ ...c.services[0], ...example }],
+  });
+  const route = { service: services[0], connections: new Set() };
+  const socket = {};
+  assert.equal(selfHostedRetry(route, 0, socket), 0);
+  route.connections.add(socket);
+  // Budget for 300 assets, HTML, script, two interactions and a favicon.
+  // Admit both loads without depending on elapsed time for a refill.
+  const starts = 2 * 305;
+  for (let i = 0; i < starts; i += 6) {
+    const batch = Array.from({ length: Math.min(6, starts - i) }, () => ({}));
+    for (const peer of batch) {
+      assert.equal(selfHostedRetry(route, 0), 0);
+      route.connections.add(peer);
+    }
+    for (const peer of batch) route.connections.delete(peer);
+  }
+  for (let i = starts + 1; i < services[0].requestLimits.burst; i++)
+    assert.equal(selfHostedRetry(route, 0), 0);
+  assert.equal(selfHostedRetry(route, 0), 1);
+  assert.equal(selfHostedRetry(route, 100), 0);
+  assert.equal(selfHostedRetry(route, 100), 1);
 });
 
 function fixture() {
