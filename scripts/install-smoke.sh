@@ -29,6 +29,9 @@ if [[ $(uname -s) = Darwin ]]; then
   result=$("$HOME/.local/share/preview/darwin-owner" --self-check)
   test -z "$result"
   node scripts/darwin-owner.mjs
+  # Exercise the same installed helper through a second spelling of HOME.
+  ln -s "$HOME" "$tmp/alias"
+  HOME="$tmp/alias" node scripts/darwin-owner.mjs
   # A successful compile alone does not establish that the helper can run.
   (
     export HOME="$tmp/failed"

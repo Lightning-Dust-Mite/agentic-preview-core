@@ -9,7 +9,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const product = join(homedir(), ".local/share/preview");
+// Node resolves imported modules to their real path. Match the same helper
+// even when the runner exposes HOME through a symlink such as /var on macOS.
+const product = realpathSync(join(homedir(), ".local/share/preview"));
 const { register, selectedGit } = await import(
   pathToFileURL(join(product, "registry.js"))
 );
