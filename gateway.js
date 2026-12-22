@@ -56,6 +56,7 @@ const pick = (headers, keys) =>
   Object.fromEntries(
     keys.filter((k) => headers[k] != null).map((k) => [k, headers[k]]),
   );
+const acceptWaits = [10, 20, 40, 80, 80];
 // Only sockets already connected before a check begins can share that
 // observation. Never reuse an in-flight or completed ownership decision.
 export function connectedChecks({ serialize = false } = {}) {
@@ -89,14 +90,30 @@ export function connectedChecks({ serialize = false } = {}) {
     const ready =
       serialize && same ? Promise.all([delay(5), waiting.result]) : delay(5);
     batch.result = ready
-      .then(() => {
+      .then(async () => {
         batch.running = true;
         if (pending.get(route) !== batch || !batch.peers.size) return false;
-        return (
-          epoch === route.epoch() &&
-          route.active() &&
-          route.owned([...batch.peers.values()])
-        );
+        // The handshake can precede accept(). Resolve confirmed peers now.
+        // Later observations take only current waiters and inherit no proofs.
+        const deadline = performance.now() + 250;
+        for (let attempt = 0; batch.peers.size; attempt++) {
+          if (epoch !== route.epoch() || !route.active()) return false;
+          const valid = await route.owned([...batch.peers.values()]);
+          if (epoch !== route.epoch() || !route.active()) return false;
+          if (!route.retryMissingPeers || !(valid instanceof Set)) return valid;
+          for (const [finish, port] of batch.peers)
+            if (valid.has(port)) finish(valid);
+          const wait = acceptWaits[attempt];
+          if (
+            !batch.peers.size ||
+            wait === undefined ||
+            performance.now() + wait > deadline
+          )
+            return false;
+          await delay(wait);
+          if (performance.now() >= deadline) return false;
+        }
+        return false;
       })
       .catch(() => false)
       .then((valid) => {
