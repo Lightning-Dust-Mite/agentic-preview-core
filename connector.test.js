@@ -574,6 +574,15 @@ test("self-hosted limits reject partial, fractional and unbounded settings", () 
   const max = { concurrency: 32, perMinute: 60000, burst: 1024 };
   assert(valid(undefined));
   assert(valid(max));
+  const output = { ...max, outputBytes: 512 };
+  assert(valid(output));
+  assert(valid({ ...output, reviewerOutputBytes: 512 }));
+  assert(!valid({ ...max, reviewerOutputBytes: 1 }));
+  for (const n of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, "7", null]) {
+    assert(!valid({ ...max, outputBytes: n }));
+    assert(!valid({ ...output, reviewerOutputBytes: n }));
+  }
+  assert(!valid({ ...output, reviewerOutputBytes: 513 }));
   for (const key of Object.keys(max)) {
     for (const value of [undefined, 0, 1.5, max[key] + 1, "2"]) {
       assert(!valid({ ...max, [key]: value }));
@@ -1070,4 +1079,168 @@ test("a second tab cannot occupy the other reviewer's update slot or spend its s
   route.connections.delete(firstSocket);
   assert.equal(admit("a"), 0);
   assert.equal(admit("c", false), 60);
+});
+
+test(
+  "HTTP and app updates share a hard output limit across concurrent tabs",
+  { timeout: 15000 },
+  async (t) => {
+    const { WebSocket, WebSocketServer } = await import("ws");
+    const host = "demo.example.test",
+      reviewers = ["a@example.test", "b@example.test", "c@example.test"];
+    let hits = 0;
+    const app = http.createServer((req, res) => {
+      hits++;
+      res.end(req.url === "/big" ? "123456" : "1234");
+    });
+    const port = await listen(t, app);
+    const sockets = new WebSocketServer({ server: app });
+    t.after(() => {
+      for (const ws of sockets.clients) ws.terminate();
+      sockets.close();
+    });
+    sockets.on("connection", (s) => {
+      s.on("error", () => {});
+      s.on("message", (m) => s.send(m));
+    });
+    const route = await register({
+      name: "demo",
+      port,
+      host,
+      pid: process.pid,
+      root: process.cwd(),
+      seconds: 60,
+      reviewers,
+      websocketPath: "/events",
+      requestLimits: {
+        concurrency: 8,
+        burst: 32,
+        perMinute: 60,
+        outputBytes: 9,
+        reviewerOutputBytes: 5,
+      },
+    });
+    await route.action("publish");
+    t.after(() => route.stop());
+    const local = await listen(
+      t,
+      gateway([route], async (reviewer) => ({
+        reviewer,
+        until: Date.now() + 15000,
+      })),
+    );
+    const headers = (i) => ({
+      host,
+      "cf-access-jwt-assertion": reviewers[i] ?? "other",
+    });
+    function read(i, path = "/", method = "GET") {
+      return new Promise((resolve, reject) => {
+        const r = http.request(
+          {
+            hostname: "127.0.0.1",
+            port: local,
+            headers: headers(i),
+            method,
+            path,
+          },
+          (res) => {
+            let body = "";
+            res.on("data", (v) => (body += v));
+            res.once("aborted", () => resolve(["aborted", body]));
+            res.once("end", () =>
+              resolve([res.statusCode, body, res.headers["x-preview-error"]]),
+            );
+          },
+        );
+        r.on("error", reject);
+        r.end();
+      });
+    }
+    assert.deepEqual(await read(3), [403, "", undefined]);
+    assert.equal(hits, 0);
+    const full = [403, "", "output_limit"];
+    assert.deepEqual(await read(0, "/big"), full);
+    assert.deepEqual(await read(0, "/big", "HEAD"), [200, "", undefined]);
+    const ws = new WebSocket("ws://127.0.0.1:" + local + "/events", {
+      origin: "https://" + host,
+      headers: headers(0),
+    });
+    t.after(() => ws.terminate());
+    await once(ws, "open");
+    const message = once(ws, "message");
+    ws.send("a");
+    assert.equal((await message)[0].toString(), "a");
+    const both = await Promise.all([read(0), read(0)]);
+    assert.deepEqual(
+      both.sort((a, b) => a[0] - b[0]),
+      [[200, "1234", undefined], full],
+    );
+    const before = hits;
+    assert.deepEqual(await read(0), full);
+    assert.equal(hits, before);
+    const close = once(ws, "close");
+    ws.on("message", () => assert.fail("sent after allowance exhausted"));
+    ws.send("b");
+    await close;
+    assert.deepEqual(await read(1), [200, "1234", undefined]);
+    assert.deepEqual(await read(2), full);
+    await route.action("stop");
+    await route.action("publish");
+    assert.deepEqual(await read(2), full);
+  },
+);
+
+test("a streamed body cannot spend the next reviewer's bytes", async (t) => {
+  const host = "stream.example.test";
+  const port = await listen(
+    t,
+    http.createServer((req, res) => {
+      res.write("a");
+      setTimeout(() => res.end("bb"), 100);
+    }),
+  );
+  const route = await register({
+    name: "stream",
+    port,
+    host,
+    pid: process.pid,
+    root: process.cwd(),
+    seconds: 60,
+    reviewers: ["a@example.test", "b@example.test"],
+    requestLimits: {
+      concurrency: 3,
+      burst: 8,
+      perMinute: 8,
+      outputBytes: 4,
+      reviewerOutputBytes: 2,
+    },
+  });
+  await route.action("publish");
+  t.after(() => route.stop());
+  const local = await listen(
+    t,
+    gateway([route], async (reviewer) => ({
+      reviewer,
+      until: Date.now() + 15000,
+    })),
+  );
+  for (const reviewer of route.service.reviewers) {
+    const res = await new Promise((resolve, reject) =>
+      http
+        .get(
+          {
+            hostname: "127.0.0.1",
+            port: local,
+            headers: { host, "cf-access-jwt-assertion": reviewer },
+          },
+          resolve,
+        )
+        .on("error", reject),
+    );
+    let body = "";
+    res.on("data", (v) => (body += v));
+    await once(res, "close").catch((e) => assert.equal(e.code, "ECONNRESET"));
+    assert.equal(res.complete, false);
+    assert.equal(body, "a");
+  }
 });

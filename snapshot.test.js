@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { register, socketPath } from "./registry.js";
+import { register, socketPath, outputMeter } from "./registry.js";
 test("static review reads committed blobs, refuses symlinks and only updates active routes", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "preview-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -97,6 +97,30 @@ test("static review reads committed blobs, refuses symlinks and only updates act
     },
   );
   assert.equal(result, "approved");
+  const limited = await register({
+    ...service,
+    requestLimits: { concurrency: 1, perMinute: 20, burst: 20, outputBytes: 8 },
+  });
+  await limited.action("publish");
+  function read(method) {
+    let status, reason;
+    limited.render(
+      { method, url: "/" },
+      {
+        writeHead(code, headers) {
+          status = code;
+          reason = headers["x-preview-error"];
+        },
+        end() {},
+      },
+      outputMeter(limited),
+    );
+    return [status, reason];
+  }
+  assert.deepEqual(read("HEAD"), [200, undefined]);
+  assert.deepEqual(read("GET"), [200, undefined]);
+  assert.deepEqual(read("GET"), [403, "output_limit"]);
+  await limited.stop();
   now += 1000;
   assert.deepEqual(await route.action("update"), published);
   await route.action("stop");

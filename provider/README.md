@@ -82,7 +82,15 @@ Size the reviewer burst for the largest expected load and reload. For example, a
 
 For a live service with an authorized `websocketPath`, add `"webSockets": 2` inside `requestLimits` to let up to two of those eight slots carry WebSockets. This leaves room for HTTP even when both sockets stay open. HTTP can use all eight slots when there are no sockets. A handshake occupies a slot as soon as it is admitted. A refused upgrade consumes no start. The optional ceiling must be a positive integer at most equal to `concurrency`. Omit it to share every slot. It does not enable a WebSocket path.
 
-Specify `concurrency`, `perMinute` and `burst` together. Concurrency accepts 1 to 32, perMinute 1 to 60000 and burst 1 to 1024. Omit the field to keep the existing connection limits without a rate limit. Restarting the connector resets all local buckets. These local controls do not limit transferred bytes or provider charges.
+Specify `concurrency`, `perMinute` and `burst` together. Concurrency accepts 1 to 32, perMinute 1 to 60000 and burst 1 to 1024. Omit the field to keep the existing connection limits without a rate limit. Restarting the connector resets all local buckets. These local controls cannot cap provider charges.
+
+### Optional output limits
+
+If one reviewer downloads large assets, a request count alone cannot limit the bytes they receive. Add `"outputBytes": 100000000, "reviewerOutputBytes": 60000000` inside `requestLimits` to allow up to 100 MB of application output for this service and at most 60 MB for each allowed Access email. Use positive safe integers in bytes. The optional reviewer limit requires a service limit and cannot exceed it. Omit both to keep the existing behavior.
+
+Each running connector tracks HTTP response bodies, committed file bodies and outbound WebSocket application messages together. Reloads, extra tabs, stopping and republishing the same route do not reset the count. Restarting the connector resets it. Bytes count when offered for sending, even if a browser disconnects. Headers, uploads, control frames and network overhead are excluded. Keep separate provider limits for infrastructure and billing.
+
+When the allowance runs out, new requests receive HTTP 403 with `X-Preview-Error: output_limit`. A response with a known length larger than the remaining allowance can be refused before it starts. For an open stream or concurrent transfers, the connector closes the connection before sending any chunk or message that no longer fits. A failed transfer can leave a partial response. Do not automatically retry. Ask the service operator to check the configured allowance.
 
 ## Preview
 
