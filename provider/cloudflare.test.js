@@ -36,6 +36,8 @@ const c = owner.parse({
             burst: 20,
             webSockets: 2,
             reviewerWebSockets: 1,
+            outputBytes: 10000000,
+            reviewerOutputBytes: 6000000,
             perReviewer: 7,
             reviewerStarts: { perMinute: 300, burst: 10 },
           },

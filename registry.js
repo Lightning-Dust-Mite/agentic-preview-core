@@ -43,9 +43,14 @@ const base = z.strictObject({
       reviewerWebSockets: z.int().min(1).max(32).optional(),
       ...starts.shape,
       reviewerStarts: starts.optional(),
+      outputBytes: z.int().positive().optional(),
+      reviewerOutputBytes: z.int().positive().optional(),
     })
     .refine(
       (limits) =>
+        (limits.reviewerOutputBytes === undefined ||
+          (limits.outputBytes !== undefined &&
+            limits.reviewerOutputBytes <= limits.outputBytes)) &&
         (!limits.reviewerStarts ||
           (limits.reviewerStarts.perMinute <= limits.perMinute &&
             limits.reviewerStarts.burst <= limits.burst)) &&
@@ -131,7 +136,8 @@ export function needsReviewer({ requestLimits: limits }) {
   return !!(
     limits?.perReviewer ||
     limits?.reviewerStarts ||
-    limits?.reviewerWebSockets
+    limits?.reviewerWebSockets ||
+    limits?.reviewerOutputBytes
   );
 }
 
@@ -146,6 +152,37 @@ export async function verifyViewer(verify, token, route) {
   )
     throw Error("DENIED");
   return result;
+}
+
+// A registration keeps its own balance across publication generations.
+// Debit app payload at handoff. Never refund bytes on an uncertain close.
+const output = new WeakMap();
+export function outputMeter(route, reviewer) {
+  const limits = route.service.requestLimits;
+  if (!limits?.outputBytes) return;
+  let account = output.get(route);
+  if (!account) {
+    account = { left: limits.outputBytes, reviewers: new Map() };
+    output.set(route, account);
+  }
+  const personal = limits.reviewerOutputBytes;
+  const remaining = () =>
+    personal ? (account.reviewers.get(reviewer) ?? personal) : Infinity;
+  const fits = (bytes) =>
+    Number.isSafeInteger(bytes) &&
+    bytes >= 0 &&
+    bytes <= account.left &&
+    bytes <= remaining();
+  return {
+    fits,
+    take(bytes) {
+      // Other streams may have spent capacity since the headers arrived.
+      if (!fits(bytes)) return false;
+      account.left -= bytes;
+      if (personal) account.reviewers.set(reviewer, remaining() - bytes);
+      return true;
+    },
+  };
 }
 
 export function selfHostedRetry(

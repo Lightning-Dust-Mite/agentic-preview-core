@@ -1,7 +1,12 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { appResponse } from "./app-cookies.js";
 import { upgrade } from "./websocket.js";
-import { needsReviewer, selfHostedRetry, verifyViewer } from "./registry.js";
+import {
+  needsReviewer,
+  outputMeter,
+  selfHostedRetry,
+  verifyViewer,
+} from "./registry.js";
 import http from "node:http";
 import net from "node:net";
 import { createRemoteJWKSet, jwtVerify } from "jose";
@@ -193,6 +198,12 @@ export function gateway(routes, verify, managed) {
       return reject(403);
     const peer = req.socket;
     if (peer.destroyed) return;
+    const output = managed ? undefined : outputMeter(route, reviewer);
+    const exhausted = () => {
+      res.setHeader("x-preview-error", "output_limit");
+      return reject(403);
+    };
+    if (output && !output.fits(1)) return exhausted();
     const retry =
       !managed &&
       selfHostedRetry(route, performance.now(), undefined, { peer, reviewer });
@@ -216,7 +227,7 @@ export function gateway(routes, verify, managed) {
       browserPolicy.contentSecurityPolicy,
     );
     res.setHeader("connection", "close");
-    if (route.render) return route.render(req, res);
+    if (route.render) return route.render(req, res, output);
     // Check ownership after the socket connects, before sending application bytes.
     upstream = net.connect({ host: "127.0.0.1", port: s.port });
     upstream.on("error", () => reject(503));
@@ -270,9 +281,23 @@ export function gateway(routes, verify, managed) {
             return reject(502);
           }
         }
+        if (
+          output &&
+          req.method !== "HEAD" &&
+          r.statusCode !== 304 &&
+          r.statusCode !== 204 &&
+          headers["content-length"] !== undefined &&
+          !output.fits(Number(headers["content-length"]))
+        ) {
+          r.destroy();
+          return exhausted();
+        }
         res.writeHead(r.statusCode, headers);
         r.on("data", (chunk) => {
-          if (chunk.length > budget) {
+          if (
+            chunk.length > budget ||
+            (output && (peer.destroyed || !output.take(chunk.length)))
+          ) {
             peer.destroy();
             r.destroy();
             return;

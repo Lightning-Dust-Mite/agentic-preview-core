@@ -1,5 +1,5 @@
 import net from "node:net";
-import { selfHostedRetry, verifyViewer } from "./registry.js";
+import { outputMeter, selfHostedRetry, verifyViewer } from "./registry.js";
 import { once } from "node:events";
 import { WebSocket, WebSocketServer } from "ws";
 
@@ -67,13 +67,15 @@ function permittedHmr(route, req, head) {
   );
 }
 
-function relay(from, to, consume) {
+function relay(from, to, consume, output) {
   from.on("message", (data, binary) => {
     if (
       to.readyState !== WebSocket.OPEN ||
       (consume && (!data.length || !consume(data.length))) ||
       to.bufferedAmount + data.length >
-        (consume ? hotLimits.maxPayload : limits.maxPayload)
+        (consume ? hotLimits.maxPayload : limits.maxPayload) ||
+      (output &&
+        (from.readyState !== WebSocket.OPEN || !output.take(data.length)))
     )
       return from.terminate();
     to.send(data, { binary }, (error) => {
@@ -152,6 +154,12 @@ export async function upgrade(routes, verify, req, peer, head, managed) {
     until <= Date.now()
   )
     return peer.destroy();
+  const output = managed ? undefined : outputMeter(route, reviewer);
+  if (output && !output.fits(1))
+    return peer.end(
+      "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nCache-Control: no-store\r\nX-Preview-Error: output_limit\r\nContent-Length: 0\r\n\r\n",
+      () => peer.destroy(),
+    );
   const retry =
     !managed &&
     selfHostedRetry(route, performance.now(), peer, { peer, reviewer });
@@ -217,7 +225,7 @@ export async function upgrade(routes, verify, req, peer, head, managed) {
         peer,
         head,
         (client) => {
-          relay(upstream, client, consume);
+          relay(upstream, client, consume, output);
           relay(client, upstream, consume);
         },
       );

@@ -55,11 +55,15 @@ export async function snapshot({ root, revision, folder }) {
     files.set(path, { type, body });
   }
   if (!files.has("/index.html")) throw Error("NO_INDEX");
-  return (req, res) => {
+  return (req, res, output) => {
     const path = req.url.split("?")[0];
     const file = files.get(path.endsWith("/") ? path + "index.html" : path);
     if (!file || !["HEAD", "GET"].includes(req.method)) {
       res.writeHead(404);
+      return res.end();
+    }
+    if (req.method === "GET" && output && !output.take(file.body.length)) {
+      res.writeHead(403, { "x-preview-error": "output_limit" });
       return res.end();
     }
     res.writeHead(200, {
