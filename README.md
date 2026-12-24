@@ -36,7 +36,7 @@ bash scripts/install-verified.sh TAG COMMIT_SHA ARCHIVE_SHA256
 
 The script checks the published tag before download and again before extraction. It accepts lightweight tags or a single annotated tag pointing directly to the reviewed commit. It requires an exact match to the supplied digest, the checksum file and the same candidate provenance described above. For immutable releases it also checks GitHub's release attestation. Before installation, the package version must match the tag without its leading `v`. If a check fails, stop and verify all three pins.
 
-Maintainers should preserve the original `preview.tar.gz` and `SHA256SUMS` from the successful signed candidate before the seven-day artifact expiry. Publish those exact files only after independent release approval. GitHub's automatic source archives have different bytes. Retain the reviewed commit, archive digest and verified candidate run in the release evidence.
+Maintainers should preserve the original `preview.tar.gz` and `SHA256SUMS` from the successful signed candidate before the seven-day artifact expiry. Before publishing those exact files, record the maintainer’s self-review of the exact revision, passing automated checks, verified signature and release authorization. GitHub's automatic source archives have different bytes. Retain the reviewed commit, archive digest and verified candidate run in the release evidence.
 
 ### Try a trusted checkout
 
