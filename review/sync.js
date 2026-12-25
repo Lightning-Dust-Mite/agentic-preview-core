@@ -444,16 +444,24 @@ async function main() {
   );
   const dir = join(homedir(), ".preview-local");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  checkDir(dir);
-  requireRule(
-    dirname(realpathSync(path)) === realpathSync(dir),
-    "PRIVATE_FILE_REQUIRED",
-  );
-  const c = JSON.parse(privateText(path));
+  function readBinding() {
+    checkDir(dir);
+    requireRule(
+      dirname(realpathSync(path)) === realpathSync(dir),
+      "PRIVATE_FILE_REQUIRED",
+    );
+    return JSON.parse(privateText(path));
+  }
+  const c = readBinding();
   scope(c);
   if (mode === "bind") requireRule(realpathSync(c.root) === c.root);
-  const prepare = reviewJob(c);
+  const prepare = reviewJob(
+    c,
+    fetch,
+    mode === "listen" ? readBinding : undefined,
+  );
   const deliver = async (digest) => {
+    checkDir(dir);
     const db = new DatabaseSync(join(dir, "reviews.sqlite"));
     try {
       return await transaction(db, c, digest, async () =>

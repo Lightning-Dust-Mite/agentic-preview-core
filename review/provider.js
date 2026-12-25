@@ -1,4 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 
 export function requireRule(valid, reason = "INVALID_BINDING") {
   if (!valid) throw Error(reason);
@@ -175,11 +176,17 @@ function commentLinks(header, page, c) {
 // Construct once per owner config. Each new reconciliation, including a
 // poll, rechecks this token's scope after webhook admission and deduplication.
 // Only the trusted issuer can attest the token's installation and permissions.
-export function reviewJob(c, send = fetch) {
-  const api = provider(c, send);
-  if (c.provider !== "github") return async () => api;
-  requireInstallation(c);
+export function reviewJob(binding, send = fetch, readBinding) {
+  validateBinding(binding);
+  if (binding.provider === "github") requireInstallation(binding);
   return async () => {
+    // Pin one token for both the scope check and all work on this delivery.
+    // A listener must never adopt a new generation, signer or destination.
+    const current = readBinding ? readBinding() : binding;
+    const c = { ...binding, token: current.token };
+    requireRule(isDeepStrictEqual(current, c), "BINDING_CONFLICT");
+    const api = provider(c, send);
+    if (c.provider !== "github") return api;
     const response = await send(
       "https://api.github.com/installation/repositories?per_page=2",
       {

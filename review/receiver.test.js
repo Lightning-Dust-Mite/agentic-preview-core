@@ -351,3 +351,129 @@ test("poll and webhook share one reconciliation slot and retry pending cleanup",
   assert.equal(server.address(), null);
   assert.equal(calls, 2);
 });
+
+test("a rotated App token recovers the same pending delivery without rebinding", async (t) => {
+  const config = {
+    ...binding,
+    botId: 53,
+    token: randomBytes(32).toString("hex"),
+  };
+  let current = config,
+    reads = 0,
+    calls = 0,
+    reviews = 0;
+  const renew = () => {
+    reads++;
+    return current;
+  };
+  const next = randomBytes(32).toString("hex");
+  const repository = JSON.parse(payload).repository;
+  const prepare = reviewJob(
+    config,
+    async (url, { headers }) => {
+      calls++;
+      if (headers.Authorization !== "Bearer " + next)
+        return new Response(null, { status: 401 });
+      if (
+        url === "https://api.github.com/installation/repositories?per_page=2"
+      ) {
+        // A concurrent rotation may only affect the following reconciliation.
+        current = config;
+        return Response.json({ total_count: 1, repositories: [repository] });
+      }
+      assert.equal(url, "https://api.github.com/repos/owner/example/pulls/2");
+      reviews++;
+      return Response.json({
+        number: 2,
+        base: { repo: repository },
+        state: "closed",
+      });
+    },
+    renew,
+  );
+  const db = new DatabaseSync(":memory:");
+  const server = await listen(config, (digest) =>
+    transaction(db, config, digest, async () => {
+      const api = await prepare();
+      assert.deepEqual(await api.read(), { closed: true });
+    }),
+  );
+  t.after(() => {
+    server.close();
+    db.close();
+  });
+  const port = server.address().port;
+  assert.equal(await send(server), 503);
+  const renewed = { ...config, token: next };
+  current = renewed;
+  assert.equal(await send(server), 204);
+  assert.equal(server.address().port, port);
+  assert.equal(await send(server), 204);
+  assert.equal(reads, 2);
+  assert.equal(calls, 3);
+  assert.equal(reviews, 1);
+  for (const changes of [
+    { token: "" },
+    { repo: "owner/other" },
+    { number: 7 },
+    { generation: crypto.randomUUID() },
+    { head: "b".repeat(40) },
+    { installationId: 101 },
+    { botId: 102 },
+    { provider: "gitlab" },
+    { secret: randomBytes(32).toString("hex") },
+  ]) {
+    current = { ...renewed, ...changes };
+    await assert.rejects(prepare(), /BINDING_CONFLICT|INVALID_BINDING/);
+  }
+  assert.equal(calls, 3);
+});
+
+test("polling resumes after a GitLab token refresh without stale fallback", async (t) => {
+  const config = {
+    ...binding,
+    provider: "gitlab",
+    botId: 53,
+    secret: "whsec_" + key.toString("base64"),
+    token: randomBytes(32).toString("hex"),
+  };
+  const next = randomBytes(32).toString("hex");
+  const timers = [];
+  let current,
+    calls = 0;
+  const prepare = reviewJob(
+    config,
+    async (url, { headers }) => {
+      calls++;
+      assert.equal(headers["PRIVATE-TOKEN"], next);
+      assert.equal(
+        url,
+        "https://gitlab.com/api/v4/projects/4/merge_requests/2",
+      );
+      return Response.json({ iid: 2, target_project_id: 4, state: "merged" });
+    },
+    () => {
+      if (!current) throw Error("PRIVATE_FILE_REQUIRED");
+      return current;
+    },
+  );
+  const server = await listen(
+    config,
+    async () => {
+      const api = await prepare();
+      assert.deepEqual(await api.read(), { closed: true });
+      return { cleanup: "verified" };
+    },
+    (run, ms) => timers.push({ run, ms }),
+  );
+  t.after(() => server.close());
+  await timers.shift().run();
+  assert.equal(calls, 0);
+  assert.equal(server.listening, true);
+  assert.equal(timers[0].ms, 60000);
+  current = { ...config, token: next };
+  await timers.shift().run();
+  assert.equal(calls, 1);
+  assert.equal(timers.length, 0);
+  assert.equal(server.listening, false);
+});
