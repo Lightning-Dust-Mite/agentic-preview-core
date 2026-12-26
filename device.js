@@ -1,6 +1,6 @@
 import { hotReloadStatus } from "./websocket.js";
 import { appRequest } from "./app-cookies.js";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomInt, randomUUID } from "node:crypto";
 import { importSPKI, jwtVerify } from "jose";
 import { z } from "zod";
 import { mkdirSync, realpathSync } from "node:fs";
@@ -202,6 +202,13 @@ export async function authorizeDevice(
   return { until: p.exp * 1000, budget, ...(app ? { app } : {}) };
 }
 // A local tunnel and an allocation alone cannot confirm route installation.
+// Publish immediately. Spread the next report once per session so devices
+// started together do not keep hitting the controller in the same wave.
+// No steady-state acceleration, retry, or extension of a lease.
+export function renewalDelay(first, draw = randomInt) {
+  return first ? draw(1000, 10000) : 10000;
+}
+
 // Only the current heartbeat can attest to the route for this lease.
 export function managedStatus(
   name,
@@ -565,7 +572,7 @@ export async function managed(path) {
     const started = await route.action("publish");
     if (started.error || cancelled) throw Error("START_FAILED");
     expires = Math.min(pub.expires * 1000, Date.parse(started.expires));
-    await beat();
+    await beat(true);
     if (cancelled || shutdown || !route.active()) throw Error("CANCELLED");
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
@@ -685,7 +692,7 @@ export async function managed(path) {
       return result;
     }
   }
-  async function beat() {
+  async function beat(first = false) {
     const now = Date.now();
     const leaseEnd = status?.resumeBefore
       ? Math.min(expires, Date.parse(status.resumeBefore))
@@ -747,7 +754,7 @@ export async function managed(path) {
           process.exitCode = 1;
           return stop();
         }),
-      10000,
+      renewalDelay(first),
     );
   }
 }
