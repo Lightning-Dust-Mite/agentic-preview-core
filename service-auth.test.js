@@ -1,7 +1,7 @@
 import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { deviceApi } from "./device.js";
+import { deviceApi, renewalDelay } from "./device.js";
 import { validate } from "./provider/pair.js";
 const management = "beta.example.com";
 const device = randomUUID();
@@ -222,3 +222,19 @@ for (const status of [403, 429]) {
     }
   });
 }
+
+test("managed leases spread only the first renewal and preserve the normal period", () => {
+  const slots = Array(9).fill(0);
+  for (let draw = 1000; draw < 10000; draw++) {
+    const delay = renewalDelay(true, (min, max) => {
+      assert.deepEqual([min, max], [1000, 10000]);
+      return draw;
+    });
+    slots[Math.floor(delay / 1000) - 1]++;
+  }
+  assert.deepEqual(slots, Array(9).fill(1000));
+  assert.equal(
+    renewalDelay(false, () => assert.fail("unexpected new phase")),
+    10000,
+  );
+});
