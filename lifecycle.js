@@ -47,7 +47,13 @@ export const lifecycle = z.strictObject({
   binding: binding.nullable(),
   desired: z.enum(["active", "stopped"]),
   access: z.enum(["local", "unverified", "unknown", "revoked"]),
-  cleanup: z.enum(["active", "pending", "action-required", "verified"]),
+  cleanup: z.enum([
+    "active",
+    "pending",
+    "action-required",
+    "verified",
+    "closed-unverified",
+  ]),
   reason: z
     .enum([
       "stopped",
@@ -194,6 +200,10 @@ const reference = (kind, ownership) => ({
   ownership,
   outcome: "active",
 });
+// Terminal receipts. closed-unverified is owner-closed after the server
+// released the route; it is never a device confirmation.
+const terminal = (r) =>
+  r.cleanup === "verified" || r.cleanup === "closed-unverified";
 function revoked(record, withdrawn = false) {
   const pending = record.binding !== null && !withdrawn;
   return {
@@ -217,7 +227,7 @@ function revoked(record, withdrawn = false) {
   };
 }
 function intent(record, reason) {
-  if (record.cleanup === "verified") return record;
+  if (terminal(record)) return record;
   const result = {
     ...record,
     desired: "stopped",
@@ -321,7 +331,7 @@ export function allocate(s, exposure, expires, device = null, lease) {
         save(db, item);
       }
       if (
-        item.record.cleanup === "verified" &&
+        terminal(item.record) &&
         (Date.parse(item.record.observedAt) < now - 86400000 || count >= 256)
       ) {
         db.prepare("DELETE FROM receipts WHERE id=?").run(r.id);
@@ -492,7 +502,7 @@ export function recoverRoutes() {
   });
 }
 function snapshot(r, now) {
-  if (r.cleanup === "verified") return r;
+  if (terminal(r)) return r;
   if (r.exposure === "local")
     return Date.parse(r.expires) <= now ? intent(r, "expired") : r;
   if (
@@ -538,7 +548,7 @@ export function cleanup(root, id, generation, apply) {
     if (!apply) return snapshot(item.record, Date.now());
     // Repeating a local stop cannot clear the provider's inspection requirement.
     if (
-      item.record.cleanup === "verified" ||
+      terminal(item.record) ||
       item.managedState === "unknown" ||
       (item.record.exposure === "managed" && item.record.desired === "stopped")
     )
@@ -829,7 +839,7 @@ export function managedRetries(device) {
         item.device !== device ||
         record.exposure !== "managed" ||
         record.desired !== "stopped" ||
-        record.cleanup === "verified"
+        terminal(record)
       )
         return [];
       if (item.managedState === "detached") return [{ record, detached: true }];
@@ -916,12 +926,46 @@ export function recoverPublication(target, device, leaseHash, value) {
     return save(db, item, target.id);
   });
 }
+// Owner-only close of a revoked generation that never received a device
+// witness. Requires the server's positive closed-unverified receipt, which it
+// issues only after releasing the route. Never infers shutdown locally.
+export function closeUnverified(target, device, value) {
+  return transaction(true, (db) => {
+    const item = exact(db, target.id, target.generation);
+    if (!device || item.device !== device) fail("NOT_AUTHORIZED");
+    const r = managedReceipt(target, value);
+    if (
+      item.managedState !== "unknown" ||
+      item.record.desired !== "stopped" ||
+      item.record.access !== "revoked" ||
+      !["pending", "action-required"].includes(item.record.cleanup) ||
+      proof(db, item.record) ||
+      r.desired !== "stopped" ||
+      r.access !== "revoked" ||
+      r.cleanup !== "closed-unverified" ||
+      r.nextAction !== "none" ||
+      !r.resources.some(
+        (ref) =>
+          ref.kind === "route" && ref.id === r.id && ref.outcome === "released",
+      ) ||
+      r.resources.some(
+        (ref) =>
+          ref.kind === "device-binding" &&
+          ref.id === r.generation &&
+          ref.outcome === "released",
+      )
+    )
+      fail("STALE_GENERATION");
+    item.record = r;
+    return save(db, item);
+  });
+}
 export function managedFeedback(target, value, retryAt = null) {
   return transaction(true, (db) => {
     const item = exact(db, target.id, target.generation);
     if (!item.managedState || item.record.desired !== "stopped")
       fail("STALE_GENERATION");
-    if (item.record.cleanup === "verified") return item.record;
+    if (terminal(item.record)) return item.record;
     const previous = item.record.retryAt;
     if (value) {
       const r = managedReceipt(target, value);

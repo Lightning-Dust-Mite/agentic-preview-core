@@ -358,6 +358,8 @@ try {
           inspect: "preview inspect ID",
           when: "On the original paired device, inspect the stopped managed preview in its worktree. Only retry from an owner terminal if cleanup is pending, nextAction is retry and any retryAt has passed. Use the ID and GENERATION from that same record. Inspect again afterward.",
           retry: "preview retry ID GENERATION",
+          close:
+            "preview close ID GENERATION. Owner terminal only, when access is revoked and cleanup stays action-required because the connector was lost without shutdown proof. The controller must confirm the route is released. The result is closed-unverified, never verified; check by hand that no tunnel process or temporary tunnel directory remains.",
           stopIf:
             "For action-required, nextAction inspect or NO_RETRY_AUTHORITY, keep the record and ask the operator to verify shutdown. A missing connector cannot prove cleanup.",
         },
@@ -391,6 +393,12 @@ try {
       throw Error("OWNER_REQUIRED");
     out({
       lifecycle: await (await import("./device.js")).retryDevice(name, rest[0]),
+    });
+  } else if (op === "close") {
+    if (!process.stdin.isTTY || !process.stderr.isTTY || rest.length !== 1)
+      throw Error("OWNER_REQUIRED");
+    out({
+      lifecycle: await (await import("./device.js")).closeDevice(name, rest[0]),
     });
   } else if (op === "local") {
     if (!process.stdin.isTTY || !process.stderr.isTTY || rest.length !== 1)
@@ -513,6 +521,16 @@ try {
       ].includes(error.message)
         ? error.message
         : "STOP_UNCONFIRMED",
+    });
+  else if (op === "close")
+    out({
+      error: [
+        "NO_RETRY_AUTHORITY",
+        "STALE_GENERATION",
+        "NOT_AUTHORIZED",
+      ].includes(error.message)
+        ? error.message
+        : "CLOSE_UNCONFIRMED",
     });
   else if (op === "start" && error instanceof UnavailableServices)
     out({
