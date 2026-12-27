@@ -202,7 +202,7 @@ const reference = (kind, ownership) => ({
 });
 // Terminal receipts. closed-unverified is owner-closed after the server
 // released the route; it is never a device confirmation.
-const terminal = (r) =>
+export const terminal = (r) =>
   r.cleanup === "verified" || r.cleanup === "closed-unverified";
 function revoked(record, withdrawn = false) {
   const pending = record.binding !== null && !withdrawn;
@@ -811,7 +811,7 @@ export function recoverManaged(service, device) {
         item.scope !== current ||
         item.name !== service.name ||
         r.exposure !== "managed" ||
-        r.cleanup === "verified" ||
+        terminal(r) ||
         !["allocating", "attached"].includes(item.managedState)
       )
         continue;
@@ -929,30 +929,57 @@ export function recoverPublication(target, device, leaseHash, value) {
 // Owner-only close of a revoked generation that never received a device
 // witness. Requires the server's positive closed-unverified receipt, which it
 // issues only after releasing the route. Never infers shutdown locally.
+function closable(db, item, device) {
+  return (
+    device &&
+    item.device === device &&
+    item.managedState === "unknown" &&
+    item.record.desired === "stopped" &&
+    item.record.access === "revoked" &&
+    ["pending", "action-required"].includes(item.record.cleanup) &&
+    !proof(db, item.record)
+  );
+}
+// Read-only check run before the controller is asked to change anything.
+export function closePreflight(target, device) {
+  return transaction(false, (db) => {
+    const item = exact(db, target.id, target.generation);
+    if (!device || item.device !== device) fail("NOT_AUTHORIZED");
+    if (!closable(db, item, device)) fail("STALE_GENERATION");
+    return true;
+  });
+}
 export function closeUnverified(target, device, value) {
   return transaction(true, (db) => {
     const item = exact(db, target.id, target.generation);
     if (!device || item.device !== device) fail("NOT_AUTHORIZED");
     const r = managedReceipt(target, value);
+    const has = (kind, id, outcome) =>
+      r.resources.some(
+        (ref) => ref.kind === kind && ref.id === id && ref.outcome === outcome,
+      );
     if (
-      item.managedState !== "unknown" ||
-      item.record.desired !== "stopped" ||
-      item.record.access !== "revoked" ||
-      !["pending", "action-required"].includes(item.record.cleanup) ||
-      proof(db, item.record) ||
+      !closable(db, item, device) ||
       r.desired !== "stopped" ||
       r.access !== "revoked" ||
       r.cleanup !== "closed-unverified" ||
       r.nextAction !== "none" ||
+      !has("route", r.id, "released") ||
       !r.resources.some(
-        (ref) =>
-          ref.kind === "route" && ref.id === r.id && ref.outcome === "released",
-      ) ||
-      r.resources.some(
         (ref) =>
           ref.kind === "device-binding" &&
           ref.id === r.generation &&
-          ref.outcome === "released",
+          ref.outcome !== "released",
+      ) ||
+      !item.record.resources.every(
+        (old) =>
+          old.ownership !== "exclusive" ||
+          r.resources.some(
+            (ref) =>
+              ref.kind === old.kind &&
+              ref.id === old.id &&
+              ref.ownership === old.ownership,
+          ),
       )
     )
       fail("STALE_GENERATION");
