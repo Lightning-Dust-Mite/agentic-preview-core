@@ -1032,3 +1032,137 @@ test("delivery fails closed on changed journal identity, permissions, schema or 
   assert.equal(active.current(), false);
   assert.equal(issue(open()).current(), true);
 });
+
+// GJ09: a revoked generation whose connector was lost has no supervisor
+// witness, so no actor could ever close it locally and each one counted
+// toward the 256-row journal forever. The owner may close it only on a
+// positive closed-unverified server receipt. It is never reported verified.
+async function witnessless() {
+  const { retryDetached } = await import("./device.js");
+  const fx = managedFixture();
+  const config = { name: "workshop", root };
+  const live = j.attachManaged(fx.pending, fx.pub);
+  j.recoverManaged(config, fx.device);
+  await retryDetached(
+    async () => ({ stopped: true, lifecycle: fx.receipt(false) }),
+    fx.device,
+  );
+  assert.equal(j.observe(live).access, "revoked");
+  assert.equal(j.observe(live).cleanup, "action-required");
+  const closed = (over = {}) => {
+    const base = fx.receipt(false);
+    return {
+      ...base,
+      cleanup: "closed-unverified",
+      nextAction: "none",
+      resources: base.resources.map((r) => ({
+        ...r,
+        outcome:
+          r.kind === "route"
+            ? "released"
+            : r.kind === "device-binding"
+              ? "unknown"
+              : r.outcome,
+      })),
+      ...over,
+    };
+  };
+  return { ...fx, live, closed };
+}
+test("owner close needs a positive closed-unverified receipt and never reports verified", async () => {
+  const { live, device, receipt, closed, target } = await witnessless();
+  for (const bad of [
+    receipt(false),
+    receipt(true),
+    { ...closed(), access: "unknown" },
+  ])
+    assert.throws(
+      () => j.closeUnverified(target, device, bad),
+      /STALE_GENERATION/,
+    );
+  assert.throws(
+    () =>
+      j.closeUnverified(
+        target,
+        j.deviceScope({
+          management: "management.example.test",
+          device: randomUUID(),
+        }),
+        closed(),
+      ),
+    /STALE_GENERATION|NOT_AUTHORIZED/,
+  );
+  assert.equal(j.observe(live).cleanup, "action-required");
+  const done = j.closeUnverified(target, device, closed());
+  assert.equal(done.cleanup, "closed-unverified");
+  assert.equal(done.nextAction, "none");
+  assert.equal(done.access, "revoked");
+  assert.deepEqual(j.managedRetries(device), []);
+  assert.deepEqual(j.pendingManaged(device), []);
+});
+test("a closed generation stays closed, ignores late feedback and is compacted after 24 hours", async (t) => {
+  const { device, receipt, closed, target } = await witnessless();
+  j.closeUnverified(target, device, closed());
+  assert.equal(
+    j.managedFeedback(target, receipt(true)).cleanup,
+    "closed-unverified",
+  );
+  assert.equal(j.observe(target).cleanup, "closed-unverified");
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now + 86400001 + 60000);
+  j.allocate(
+    { root, name: "after-close" },
+    "managed",
+    now + 86400001 + 150000,
+    device,
+  );
+  assert.throws(() => j.observe(target), /NOT_AUTHORIZED/);
+});
+test("owner close fails closed when the controller refuses or does not confirm", async () => {
+  const { closeUnverifiedWith } = await import("./device.js");
+  const { live, device, receipt, closed, target } = await witnessless();
+  const refuse = async () => {
+    throw Object.assign(new Error("invalid_request"), { status: 400 });
+  };
+  await assert.rejects(
+    closeUnverifiedWith(refuse, device, target),
+    /invalid_request/,
+  );
+  for (const reply of [
+    { abandoned: false, lifecycle: receipt(true) },
+    { abandoned: true },
+    { abandoned: true, lifecycle: receipt(false) },
+  ])
+    await assert.rejects(
+      closeUnverifiedWith(async () => reply, device, target),
+      /CLOSE_UNCONFIRMED|STALE_GENERATION/,
+    );
+  assert.equal(j.observe(live).cleanup, "action-required");
+  const calls = [];
+  const ok = async (action, body) => {
+    calls.push([action, body]);
+    return { abandoned: true, lifecycle: closed() };
+  };
+  const done = await closeUnverifiedWith(ok, device, target);
+  assert.equal(done.cleanup, "closed-unverified");
+  assert.deepEqual(calls, [["abandon", target]]);
+  assert.equal(
+    (await closeUnverifiedWith(ok, device, target)).cleanup,
+    "closed-unverified",
+  );
+  assert.equal(calls.length, 1);
+});
+test("an active or unrevoked generation cannot be closed", async () => {
+  const { closeUnverifiedWith } = await import("./device.js");
+  const fx = managedFixture();
+  const live = j.attachManaged(fx.pending, fx.pub);
+  await assert.rejects(
+    closeUnverifiedWith(
+      async () => assert.fail("no call"),
+      fx.device,
+      fx.target,
+    ),
+    /NO_RETRY_AUTHORITY/,
+  );
+  assert.equal(j.observe(live).desired, "active");
+});

@@ -120,3 +120,16 @@ test("owners can recover a lost managed acknowledgement from offline help", () =
     error: "OWNER_REQUIRED",
   });
 });
+
+test("owner close is offline-discoverable, owner-terminal only and never promises verified", () => {
+  const { owner, worktree } = JSON.parse(run("--help").output);
+  assert.match(owner.managedRecovery.close, /^preview close ID GENERATION/);
+  assert.match(
+    owner.managedRecovery.close,
+    /closed-unverified, never verified/,
+  );
+  assert.doesNotMatch(JSON.stringify(worktree), /preview close/);
+  assert.deepEqual(JSON.parse(run("close", "ID", "GENERATION").output), {
+    error: "OWNER_REQUIRED",
+  });
+});
