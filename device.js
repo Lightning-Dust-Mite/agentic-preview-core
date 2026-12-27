@@ -74,6 +74,7 @@ export function deviceApi(config, signal) {
         "redeem",
         "stop",
         "detached",
+        "abandon",
         "tunnel",
       ].includes(action)
     )
@@ -396,10 +397,39 @@ export async function retryDevice(id, generation) {
   };
   const record = journal.observe(target);
   if (record.exposure !== "managed") throw Error("NO_RETRY_AUTHORITY");
-  if (record.cleanup === "verified") return record;
+  if (journal.terminal(record)) return record;
   if (Date.parse(record.retryAt) > Date.now())
     throw Object.assign(Error("MANAGED_429"), { retryAt: record.retryAt });
   return retryDetached(
+    deviceApi(cfg, new AbortController().signal),
+    journal.deviceScope(cfg),
+    target,
+  );
+}
+// Owner-only. Fails closed: nothing changes locally unless the controller
+// answers with a closed-unverified receipt, which it issues only after the
+// route is released. This never confirms that the local process is gone.
+export async function closeUnverifiedWith(call, device, target) {
+  const record = journal.observe(target);
+  if (record.exposure !== "managed") throw Error("NO_RETRY_AUTHORITY");
+  if (journal.terminal(record)) return record;
+  if (record.desired !== "stopped" || record.access !== "revoked")
+    throw Error("NO_RETRY_AUTHORITY");
+  // Check every local precondition before the controller changes anything.
+  journal.closePreflight(target, device);
+  const closed = await call("abandon", target);
+  if (closed.abandoned !== true || !closed.lifecycle)
+    throw Error("CLOSE_UNCONFIRMED");
+  return journal.closeUnverified(target, device, closed.lifecycle);
+}
+export async function closeDevice(id, generation) {
+  checkDir(directory);
+  const cfg = privateJSON(directory + "/device.json", settings);
+  const target = {
+    id: z.uuid().parse(id),
+    generation: z.uuid().parse(generation),
+  };
+  return closeUnverifiedWith(
     deviceApi(cfg, new AbortController().signal),
     journal.deviceScope(cfg),
     target,
