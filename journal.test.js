@@ -1171,3 +1171,47 @@ test("only the owner close can write closed-unverified, not stop or detach feedb
   assert.throws(() => j.managedFeedback(target, closed()), /STALE_GENERATION/);
   assert.equal(j.observe(live).cleanup, "action-required");
 });
+test("owner close checks every local precondition before asking the controller and rejects weak receipts", async () => {
+  const { closeUnverifiedWith } = await import("./device.js");
+  const { live, device, closed, target } = await witnessless();
+  const stranger = j.deviceScope({
+    management: "management.example.test",
+    device: randomUUID(),
+  });
+  await assert.rejects(
+    closeUnverifiedWith(
+      async () => assert.fail("no controller call"),
+      stranger,
+      target,
+    ),
+    /NOT_AUTHORIZED/,
+  );
+  assert.throws(() => j.closePreflight(target, stranger), /NOT_AUTHORIZED/);
+  assert.equal(j.closePreflight(target, device), true);
+  const base = closed();
+  const without = (kind) => ({
+    ...base,
+    resources: base.resources.filter((r) => r.kind !== kind),
+  });
+  const outcome = (kind, outcome) => ({
+    ...base,
+    resources: base.resources.map((r) =>
+      r.kind === kind ? { ...r, outcome } : r,
+    ),
+  });
+  for (const weak of [
+    without("device-binding"),
+    without("route"),
+    outcome("route", "pending"),
+    outcome("device-binding", "released"),
+  ])
+    assert.throws(
+      () => j.closeUnverified(target, device, weak),
+      /STALE_GENERATION/,
+    );
+  assert.equal(j.observe(live).cleanup, "action-required");
+  assert.equal(
+    j.closeUnverified(target, device, base).cleanup,
+    "closed-unverified",
+  );
+});

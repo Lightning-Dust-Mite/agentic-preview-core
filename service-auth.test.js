@@ -238,3 +238,25 @@ test("managed leases spread only the first renewal and preserve the normal perio
     10000,
   );
 });
+test("the device client can call abandon and sends it to the fixed device path", async (t) => {
+  const sent = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    sent.push({ url, body: init.body });
+    return Response.json({ abandoned: true });
+  });
+  const target = {
+    id: "a".repeat(8) + "-0000-4000-8000-" + "b".repeat(12),
+    generation: "c".repeat(8) + "-0000-4000-8000-" + "d".repeat(12),
+  };
+  const reply = await deviceApi(cfg, new AbortController().signal)(
+    "abandon",
+    target,
+  );
+  assert.deepEqual(reply, { abandoned: true });
+  assert.equal(sent.length, 1);
+  assert.equal(
+    sent[0].url,
+    "https://" + cfg.management + "/api/device/abandon",
+  );
+  assert.deepEqual(JSON.parse(sent[0].body), target);
+});
