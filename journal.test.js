@@ -1166,3 +1166,8 @@ test("an active or unrevoked generation cannot be closed", async () => {
   );
   assert.equal(j.observe(live).desired, "active");
 });
+test("only the owner close can write closed-unverified, not stop or detach feedback", async () => {
+  const { live, closed, target } = await witnessless();
+  assert.throws(() => j.managedFeedback(target, closed()), /STALE_GENERATION/);
+  assert.equal(j.observe(live).cleanup, "action-required");
+});
