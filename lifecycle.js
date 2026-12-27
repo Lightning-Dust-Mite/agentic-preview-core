@@ -972,7 +972,10 @@ export function managedFeedback(target, value, retryAt = null) {
       if (
         r.desired !== "stopped" ||
         r.access !== "revoked" ||
-        r.cleanup === "active"
+        r.cleanup === "active" ||
+        // Only closeUnverified, which checks the owner and the receipt,
+        // may write this terminal state.
+        r.cleanup === "closed-unverified"
       )
         fail("STALE_GENERATION");
       if (
