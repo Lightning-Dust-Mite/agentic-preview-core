@@ -10,7 +10,7 @@ PeekFinch keeps the Agentic Preview repository name, `preview` CLI and `private-
 
 ## Install for evaluation
 
-Use Node 24, npm, Git, `ps` and `lsof` on a disposable developer machine. An earlier signed candidate passed installation smoke tests on Ubuntu 24.04 and macOS 15 on both Intel and Apple silicon. Check the results for your exact revision. Windows is unsupported.
+Use Node 24, npm, Git, `ps` and `lsof` on a disposable developer machine. Installation runs `npm ci` and requires connectivity to `registry.npmjs.org` or a populated npm cache. The install and uninstall scripts use a POSIX shell and standard utilities (`dirname`, `mkdir`, `cp`, `uname`, `mv`, `rm`, `readlink`). An earlier signed candidate passed installation smoke tests on Ubuntu 24.04 and macOS 15 on both Intel and Apple silicon. Check the results for your exact revision. Windows is unsupported.
 
 Choose **one** installation path. Each installs locked runtime dependencies under `~/.local/share/preview` and refuses to overwrite an existing installation. Keep the operator’s configuration, binaries and credentials outside the agent sandbox. Code running with your full account permissions can modify them.
 
@@ -156,7 +156,7 @@ For a matching browser error, serve scripts and images as same-origin files. Loa
 - Self-hosted WebSockets require an exact optional websocketPath on a live service, same origin, a fresh Access assertion and at most 1 MiB per message. Self-hosted WebSockets do not accept query strings. Arbitrary TCP is unsupported.
 - [Git review](review/README.md) is experimental. Replace the live port and pid with revision and folder to serve a committed static folder. Only web assets are read, with a limit of 1,000 files, 8 MiB per blob and 64 MiB total. Symlinks fail closed. No build commands run. The review helper suspends stale or closed routes across connector restarts. Use a newly approved audience for any replacement.
 - Managed device support is for isolated integration testing. A device can receive a lease before a route is ready.
-- Uninstall with the trusted checkout's uninstall.sh after stopping sessions and completing provider rollback. It removes `~/.local/bin/preview` and `~/.local/share/preview` only when the link points to that installation's `cli.js` and the installation directory is not a symlink. If either check fails, inspect ownership before making changes. Keep operator configuration, credentials and private state outside the installation directory. Remove client registrations with their own MCP tools.
+- Uninstall with the trusted checkout's uninstall.sh after stopping sessions and completing provider rollback. It removes `~/.local/bin/preview` and `~/.local/share/preview` only when the link points to that installation's `cli.js` and the installation directory is not a symlink. Uninstall removes only these two paths and preserves private state along with the npm cache and log files created during installation. If either check fails, inspect ownership before making changes. Keep operator configuration, credentials and private state outside the installation directory. Remove client registrations with their own MCP tools.
 
 ## Managed connector integration tests
 
