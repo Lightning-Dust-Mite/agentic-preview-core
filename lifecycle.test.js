@@ -125,6 +125,26 @@ test("managed URL requires current routing confirmation, ready transport and an 
   assert.throws(() => state(true, ack, 190000), /INVALID_LEASE/);
 });
 
+async function managedFixture() {
+  const target = new URL("./device.js?route-stop", import.meta.url).href;
+  const fixture = new URL("./scripts/route-fixture.js", import.meta.url).href;
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (
+        context.parentURL === target &&
+        ["./registry.js", "./transport.js"].includes(specifier)
+      )
+        return { shortCircuit: true, url: fixture };
+      return next(specifier, context);
+    },
+  });
+  const { managed: connect } = await import(target).finally(() =>
+    hooks.deregister(),
+  );
+  const { retire, tunnel } = await import(fixture);
+  return { connect, retire, tunnel };
+}
+
 test("managed startup reaches heartbeat, refuses a duplicate and cleans up after process loss", async (t) => {
   const { managed } = await import("./device.js");
   const { generateKeyPair, exportSPKI } = await import("jose");
@@ -282,22 +302,7 @@ test("managed startup reaches heartbeat, refuses a duplicate and cleans up after
   }
   // A concurrent gateway request can retire only the registry route while
   // the tunnel probe succeeds. Keep the real registry, IPC and journal.
-  const target = new URL("./device.js?route-stop", import.meta.url).href;
-  const fixture = new URL("./scripts/route-fixture.js", import.meta.url).href;
-  const hooks = registerHooks({
-    resolve(specifier, context, next) {
-      if (
-        context.parentURL === target &&
-        ["./registry.js", "./transport.js"].includes(specifier)
-      )
-        return { shortCircuit: true, url: fixture };
-      return next(specifier, context);
-    },
-  });
-  const { managed: connect } = await import(target).finally(() =>
-    hooks.deregister(),
-  );
-  const { retire, tunnel } = await import(fixture);
+  const { connect, retire, tunnel } = await managedFixture();
   const config = JSON.parse(readFileSync(file, "utf8"));
   const paired = join(dir, "tunnel.json");
   config.tunnel = { binary: "/usr/bin/cloudflared", sha256: "1".repeat(64) };
@@ -358,6 +363,194 @@ const { socketPath } = await import("./registry.js");
 if (previousHome === undefined) delete process.env.HOME;
 else process.env.HOME = previousHome;
 after(() => rmSync(sandbox, { recursive: true, force: true }));
+
+test(
+  "LOCAL_SYNTHETIC: restarting the managed connector requires fresh SSE and WebSocket grants",
+  { timeout: 30000 },
+  async (t) => {
+    const { generateKeyPair, exportSPKI, SignJWT } = await import("jose");
+    const { createHash } = await import("node:crypto");
+    const { WebSocket, WebSocketServer } = await import("ws");
+    const { identity } = await import("./registry.js");
+    const { history } = await import("./lifecycle.js");
+    const { connect, tunnel } = await managedFixture();
+    tunnel.ready = async () => true;
+
+    // A paired live service requires a real branch, including on detached CI.
+    const cwd = process.cwd();
+    process.chdir(mkdtempSync(join(sandbox, "stream-")));
+    let stop;
+    const hits = [];
+    let sequence = 0;
+    const app = http.createServer((req, res) => {
+      hits.push(req.url);
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write("data: " + ++sequence + "\n\n");
+    });
+    const hmr = new WebSocketServer({ server: app, path: "/_next/hmr" });
+    hmr.on("connection", (socket, req) => {
+      hits.push(req.url);
+      socket.send("ready");
+    });
+    t.after(async () => {
+      try {
+        await stop?.();
+      } finally {
+        for (const socket of hmr.clients) socket.terminate();
+        hmr.close();
+        app.closeAllConnections();
+        app.close();
+        process.chdir(cwd);
+      }
+    });
+    await promisify(execFile)("git", ["init", "-q", "-b", "main"]);
+    app.listen(0, "127.0.0.1");
+    await once(app, "listening");
+    const service = {
+      name: "stream",
+      hmr: "next",
+      branch: "main",
+      root: process.cwd(),
+      port: app.address().port,
+      pid: process.pid,
+      seconds: 300,
+    };
+    const { publicKey, privateKey } = await generateKeyPair("ES256");
+    const device = crypto.randomUUID();
+    const file = join(sandbox, "stream.json");
+    writeFileSync(
+      file,
+      JSON.stringify({
+        management: "control.example.test",
+        previewDomain: "preview.example.test",
+        device,
+        service,
+        token: "x".repeat(43),
+        publicKey: await exportSPKI(publicKey),
+        generation: await identity(service),
+        tunnel: { binary: "/usr/bin/cloudflared", sha256: "1".repeat(64) },
+      }),
+      { mode: 0o600 },
+    );
+
+    // Only the control service and tunnel are simulated. A stale grant must
+    // fail in the connector, before redemption or contact with the app.
+    let pub,
+      generation = 0;
+    const grants = new Map();
+    const redeemed = [];
+    t.mock.method(globalThis, "fetch", async (url, { body }) => {
+      const action = url.split("/").pop();
+      if (action === "publish") {
+        generation++;
+        const id = crypto.randomUUID();
+        pub = {
+          id,
+          host: id + ".preview.example.test",
+          expires: Math.floor(Date.now() / 1000) + 300,
+          routed: true,
+        };
+        return Response.json(pub);
+      }
+      if (action === "heartbeat")
+        return Response.json({ expires: pub.expires, routed: true });
+      if (action === "stop") return Response.json({ stopped: true });
+      assert.equal(action, "redeem");
+      const { token, method } = JSON.parse(body);
+      redeemed.push(method);
+      const grant = grants.get(token);
+      if (!grants.delete(token)) return new Response(null, { status: 403 });
+      return Response.json(grant);
+    });
+    async function mint(method) {
+      const target = method === "GET" ? "/events" : "/_next/hmr";
+      const expires = Math.floor(Date.now() / 1000) + 15;
+      const bytes = 65536;
+      const token = await new SignJWT({
+        method,
+        generation,
+        bytes,
+        host: pub.host,
+        targetHash: createHash("sha256").update(target).digest("hex"),
+      })
+        .setProtectedHeader({ alg: "ES256", typ: "JWT" })
+        .setIssuer("https://control.example.test")
+        .setAudience(device)
+        .setSubject(pub.id)
+        .setJti(crypto.randomUUID())
+        .setIssuedAt()
+        .setExpirationTime(expires)
+        .sign(privateKey);
+      grants.set(token, { id: pub.id, expires, bytes });
+      return token;
+    }
+    const headers = (token) => ({ host: pub.host, "x-preview-grant": token });
+    async function events(token) {
+      const req = http.get({
+        hostname: "127.0.0.1",
+        port: 48971,
+        path: "/events",
+        headers: { ...headers(token), accept: "text/event-stream" },
+      });
+      const [res] = await once(req, "response");
+      return res;
+    }
+    function socket(token) {
+      return new WebSocket("ws://127.0.0.1:48971/_next/hmr", {
+        origin: "https://" + pub.host,
+        headers: headers(token),
+        handshakeTimeout: 4000,
+      });
+    }
+    const pair = async () => ({
+      get: await mint("GET"),
+      ws: await mint("WEBSOCKET"),
+    });
+    async function openPair(tokens, number) {
+      const stream = await events(tokens.get);
+      assert.equal(stream.statusCode, 200);
+      assert.equal(stream.headers["content-type"], "text/event-stream");
+      assert.equal(
+        String((await once(stream, "data"))[0]),
+        "data: " + number + "\n\n",
+      );
+      const client = socket(tokens.ws);
+      assert.equal(String((await once(client, "message"))[0]), "ready");
+      return { stream, client };
+    }
+    const active = () =>
+      history(service.root).find((r) => r.desired === "active").generation;
+    stop = await connect(file);
+    const first = active();
+    const used = await pair();
+    const { stream, client } = await openPair(used, 1);
+    // Unused grants distinguish publication rejection from single-use rejection.
+    const unused = await pair();
+    const closed = Promise.all([
+      once(stream, "aborted"),
+      once(client, "close"),
+    ]);
+    assert.equal((await stop()).state, "stopped");
+    await closed;
+    assert.equal(stream.complete, false);
+    stop = await connect(file);
+    assert.notEqual(active(), first);
+    for (const tokens of [used, unused]) {
+      const denied = await events(tokens.get);
+      assert.equal(denied.statusCode, 403);
+      denied.resume();
+      await assert.rejects(once(socket(tokens.ws), "open"), {
+        code: "ECONNRESET",
+      });
+    }
+    assert.ok(grants.get(unused.get).expires * 1000 > Date.now());
+    assert.deepEqual(redeemed, ["GET", "WEBSOCKET"]);
+    assert.deepEqual(hits, ["/events", "/_next/hmr"]);
+    await openPair(await pair(), 2);
+    assert.deepEqual(redeemed, ["GET", "WEBSOCKET", "GET", "WEBSOCKET"]);
+    assert.deepEqual(hits, ["/events", "/_next/hmr", "/events", "/_next/hmr"]);
+  },
+);
 
 test("a lost connector reply does not imply an absent connector", async (t) => {
   const cwd = mkdtempSync(join(sandbox, "work-"));
