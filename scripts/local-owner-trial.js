@@ -19,6 +19,8 @@ import net from "node:net";
 import { homedir, release } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
+import { trialLogDirectory } from "./trial-log.js";
 
 const started = performance.now();
 const live = process.argv[2] === "--live";
@@ -232,14 +234,16 @@ async function trial() {
   pass("preview serve and preview publish sample");
 
   step = "browser";
-  const token = await new SignJWT({ email })
-    .setProtectedHeader({ alg: "RS256" })
-    .setIssuer(issuer)
-    .setAudience(aud)
-    .setSubject("trial")
-    .setIssuedAt()
-    .setExpirationTime("5m")
-    .sign(privateKey);
+  const signAssertion = () =>
+    new SignJWT({ email })
+      .setProtectedHeader({ alg: "RS256" })
+      .setIssuer(issuer)
+      .setAudience(aud)
+      .setSubject("trial")
+      .setIssuedAt()
+      .setExpirationTime("5m")
+      .sign(privateKey);
+  const token = await signAssertion();
   browser = await chromium.launch({
     env,
     handleSIGINT: false,
@@ -385,13 +389,21 @@ async function trial() {
   const replacement = cli("publish");
   assert.equal(replacement.url, published.url);
   assert.notEqual(replacement.lifecycle.generation, generation);
-  const fresh = await browser.newContext();
-  assert.deepEqual(await fresh.cookies(), []);
-  await connect(fresh, authenticated);
-  await open(await fresh.newPage(), 403);
+  // Revocation excludes the entire second in which stop ran (JWT iat).
+  await delay(1000 - (Date.now() % 1000));
+  for (const [assertion, status] of [
+    [await signAssertion(), 200],
+    [token, 403],
+  ]) {
+    const fresh = await browser.newContext();
+    assert.deepEqual(await fresh.cookies(), []);
+    await connect(fresh, { host, "cf-access-jwt-assertion": assertion });
+    await open(await fresh.newPage(), status);
+    await fresh.close();
+  }
   stop(replacement.lifecycle.generation);
   pass(
-    "old assertion refused with 403 in a fresh context on republished URL, replacement stopped",
+    "replacement returned 200 for a new assertion and 403 for the old one in separate cookie-free contexts",
   );
 }
 
@@ -454,8 +466,7 @@ try {
       "browser and connector closed, both ports free, uninstalled, scratch HOME removed",
     );
   await cleanup("baseline log", () => {
-    const dir = join(homedir(), ".local/state/peekfinch");
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const dir = trialLogDirectory(homedir());
     appendFileSync(
       join(dir, "owner-trials.jsonl"),
       JSON.stringify(result) + "\n",
