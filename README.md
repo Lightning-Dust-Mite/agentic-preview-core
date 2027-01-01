@@ -107,6 +107,21 @@ Each run appends to the same JSONL log. Look for `environment.mode` set to
 This is a **LOCAL_SYNTHETIC** browser test. No phone, cellular connection,
 external tunnel or shared preview service participates.
 
+### Record a live baseline
+
+With the same [loopback prerequisites](#rehearse-a-single-owner-review-on-loopback), run one command.
+
+```sh
+node scripts/local-owner-trial.js --baseline
+```
+
+This runs the live trial once and keeps its usual JSONL history. Each run also
+writes a new private `~/.local/state/peekfinch/baseline-v1-<uuid>.json` and
+prints the path on stderr. The file contains `schemaVersion: 1`, the revision,
+a separate `dirty` flag (`null` outside Git), environment, timings, failures
+and observed cost. Failed trials exit nonzero and retain null timings for
+unreached steps. Results are **LOCAL_SYNTHETIC**. No timing threshold is applied.
+
 ## Connect a test app
 
 After installation, run this in each terminal that uses the CLI. Confirm it resolves to your installed `~/.local/bin/preview`.
