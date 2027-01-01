@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
+  appendFileSync,
+  constants,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -335,5 +337,21 @@ try {
     pass(
       "browser and connector closed, both ports free, uninstalled, scratch HOME removed",
     );
+  await cleanup("baseline log", () => {
+    const dir = join(homedir(), ".local/state/peekfinch");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    appendFileSync(
+      join(dir, "owner-trials.jsonl"),
+      JSON.stringify(result) + "\n",
+      {
+        mode: 0o600,
+        flag:
+          constants.O_CREAT |
+          constants.O_APPEND |
+          constants.O_WRONLY |
+          constants.O_NOFOLLOW,
+      },
+    );
+  });
   process.stdout.write(JSON.stringify(result) + "\n");
 }
