@@ -17,3 +17,20 @@ export function writeBaseline(dir, result) {
   });
   return file;
 }
+
+export function finishTrial(result, baselineDir) {
+  if (baselineDir) {
+    try {
+      console.error("Baseline file", writeBaseline(baselineDir, result));
+    } catch (error) {
+      result.failures.push("baseline file");
+      console.error("FAIL baseline file", error.code ?? error.name);
+      process.exitCode = 1;
+    }
+  }
+  if (!result.failures.length)
+    console.error(
+      "PASS browser and connector closed, both ports free, uninstalled, scratch HOME removed",
+    );
+  process.stdout.write(JSON.stringify(result) + "\n");
+}

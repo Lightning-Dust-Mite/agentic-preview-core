@@ -19,7 +19,7 @@ import net from "node:net";
 import { homedir, release } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { writeBaseline } from "./trial-baseline.js";
+import { finishTrial } from "./trial-baseline.js";
 
 const started = performance.now();
 const baseline = process.argv[2] === "--baseline";
@@ -451,10 +451,6 @@ try {
   });
   result.cleanupMs = elapsed(cleanupStart);
   if (interrupt.signal.aborted) fail("interrupted", interrupt.signal.reason);
-  if (!result.failures.length)
-    pass(
-      "browser and connector closed, both ports free, uninstalled, scratch HOME removed",
-    );
   const dir = join(homedir(), ".local/state/peekfinch");
   await cleanup("baseline log", () => {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -471,9 +467,5 @@ try {
       },
     );
   });
-  if (baseline)
-    await cleanup("baseline file", () => {
-      console.error("Baseline file", writeBaseline(dir, result));
-    });
-  process.stdout.write(JSON.stringify(result) + "\n");
+  finishTrial(result, baseline ? dir : null);
 }
