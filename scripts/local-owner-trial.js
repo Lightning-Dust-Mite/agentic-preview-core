@@ -20,11 +20,22 @@ import { createInterface } from "node:readline";
 
 const started = performance.now();
 const elapsed = (from) => Math.round(performance.now() - from);
+function revision() {
+  const git = (...args) =>
+    execFileSync("git", args, {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  try {
+    const head = git("rev-parse", "HEAD");
+    return head + (git("status", "--porcelain") ? "-dirty" : "");
+  } catch {
+    return "unknown";
+  }
+}
 const result = {
   scope: "LOCAL_SYNTHETIC",
-  revision: execFileSync("git", ["rev-parse", "HEAD"], {
-    encoding: "utf8",
-  }).trim(),
+  revision: revision(),
   environment: {
     os: process.platform,
     release: release(),
@@ -90,7 +101,7 @@ async function trial() {
       ...env,
       npm_config_offline: "true",
       npm_config_logs_max: "0",
-      npm_config_cache: join(homedir(), ".npm"),
+      npm_config_cache: process.env.npm_config_cache || join(homedir(), ".npm"),
     },
     timeout: 90000,
   });
