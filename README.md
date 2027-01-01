@@ -86,6 +86,27 @@ from write through reload, from stop through denial, and for teardown.
 Zero cost means no paid services were used. A failure exits nonzero and records
 the failed step. Unreached timings are null.
 
+### Watch live changes in the same tab
+
+After the [loopback prerequisites](#rehearse-a-single-owner-review-on-loopback), run the live variant.
+
+```sh
+node scripts/local-owner-trial.js --live
+```
+
+The Node sample serves a page with instructions and a status badge. In a
+390 × 844 Chromium viewport, the page polls the connector every 400 ms.
+Expect **Version 1** and **Version 2** in the same tab, a red **disconnected**
+badge when Chromium goes offline, then a green **live** badge with **Version 3**
+and **Version 4** after reconnect. The script verifies the original document
+survived, stops the preview and checks that both polling and navigation get 404.
+It repeats the fresh-context stale replay and teardown checks above.
+
+Each run appends to the same JSONL log. Look for `environment.mode` set to
+`live` or `reload`. The live edit timing includes the polling delay.
+This is a **LOCAL_SYNTHETIC** browser test. No phone, cellular connection,
+external tunnel or shared preview service participates.
+
 ## Connect a test app
 
 After installation, run this in each terminal that uses the CLI. Confirm it resolves to your installed `~/.local/bin/preview`.
