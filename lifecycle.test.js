@@ -125,6 +125,26 @@ test("managed URL requires current routing confirmation, ready transport and an 
   assert.throws(() => state(true, ack, 190000), /INVALID_LEASE/);
 });
 
+async function managedFixture() {
+  const target = new URL("./device.js?route-stop", import.meta.url).href;
+  const fixture = new URL("./scripts/route-fixture.js", import.meta.url).href;
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (
+        context.parentURL === target &&
+        ["./registry.js", "./transport.js"].includes(specifier)
+      )
+        return { shortCircuit: true, url: fixture };
+      return next(specifier, context);
+    },
+  });
+  const { managed: connect } = await import(target).finally(() =>
+    hooks.deregister(),
+  );
+  const { retire, tunnel } = await import(fixture);
+  return { connect, retire, tunnel };
+}
+
 test("managed startup reaches heartbeat, refuses a duplicate and cleans up after process loss", async (t) => {
   const { managed } = await import("./device.js");
   const { generateKeyPair, exportSPKI } = await import("jose");
@@ -282,22 +302,7 @@ test("managed startup reaches heartbeat, refuses a duplicate and cleans up after
   }
   // A concurrent gateway request can retire only the registry route while
   // the tunnel probe succeeds. Keep the real registry, IPC and journal.
-  const target = new URL("./device.js?route-stop", import.meta.url).href;
-  const fixture = new URL("./scripts/route-fixture.js", import.meta.url).href;
-  const hooks = registerHooks({
-    resolve(specifier, context, next) {
-      if (
-        context.parentURL === target &&
-        ["./registry.js", "./transport.js"].includes(specifier)
-      )
-        return { shortCircuit: true, url: fixture };
-      return next(specifier, context);
-    },
-  });
-  const { managed: connect } = await import(target).finally(() =>
-    hooks.deregister(),
-  );
-  const { retire, tunnel } = await import(fixture);
+  const { connect, retire, tunnel } = await managedFixture();
   const config = JSON.parse(readFileSync(file, "utf8"));
   const paired = join(dir, "tunnel.json");
   config.tunnel = { binary: "/usr/bin/cloudflared", sha256: "1".repeat(64) };
