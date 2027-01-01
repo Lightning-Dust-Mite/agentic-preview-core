@@ -19,6 +19,7 @@ import net from "node:net";
 import { homedir, release } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { trialLogDirectory } from "./trial-log.js";
 
 const started = performance.now();
 const elapsed = (from) => Math.round(performance.now() - from);
@@ -338,8 +339,7 @@ try {
       "browser and connector closed, both ports free, uninstalled, scratch HOME removed",
     );
   await cleanup("baseline log", () => {
-    const dir = join(homedir(), ".local/state/peekfinch");
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const dir = trialLogDirectory(homedir());
     appendFileSync(
       join(dir, "owner-trials.jsonl"),
       JSON.stringify(result) + "\n",
