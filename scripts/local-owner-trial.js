@@ -19,9 +19,11 @@ import net from "node:net";
 import { homedir, release } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { writeBaseline } from "./trial-baseline.js";
 
 const started = performance.now();
-const live = process.argv[2] === "--live";
+const baseline = process.argv[2] === "--baseline";
+const live = baseline || process.argv[2] === "--live";
 const elapsed = (from) => Math.round(performance.now() - from);
 function revision() {
   const git = (...args) =>
@@ -453,8 +455,8 @@ try {
     pass(
       "browser and connector closed, both ports free, uninstalled, scratch HOME removed",
     );
+  const dir = join(homedir(), ".local/state/peekfinch");
   await cleanup("baseline log", () => {
-    const dir = join(homedir(), ".local/state/peekfinch");
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     appendFileSync(
       join(dir, "owner-trials.jsonl"),
@@ -469,5 +471,9 @@ try {
       },
     );
   });
+  if (baseline)
+    await cleanup("baseline file", () => {
+      console.error("Baseline file", writeBaseline(dir, result));
+    });
   process.stdout.write(JSON.stringify(result) + "\n");
 }
