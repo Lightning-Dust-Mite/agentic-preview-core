@@ -21,6 +21,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 const started = performance.now();
+const live = process.argv[2] === "--live";
 const elapsed = (from) => Math.round(performance.now() - from);
 function revision() {
   const git = (...args) =>
@@ -43,6 +44,7 @@ const result = {
     release: release(),
     arch: process.arch,
     node: process.version,
+    mode: live ? "live" : "reload",
   },
   firstUsableMs: null,
   editMs: null,
@@ -58,10 +60,55 @@ const home = realpathSync(mkdtempSync("/tmp/preview-trial-"));
 const root = join(home, "app");
 const bin = join(home, ".local/bin/preview");
 const env = { HOME: home, TMPDIR: home, PATH: process.env.PATH };
+const files = new Map([["/", ["index.html", "text/html"]]]);
 const app = http.createServer((req, res) => {
-  res.setHeader("Content-Type", "text/html");
-  res.end(readFileSync(join(root, "index.html")));
+  const file = files.get(req.url);
+  if (!file) return res.writeHead(404).end();
+  res.setHeader("Content-Type", file[1]);
+  res.end(readFileSync(join(root, file[0])));
 });
+
+function version(number, instruction) {
+  writeFileSync("version.json", JSON.stringify({ number, instruction }));
+}
+
+function liveSample() {
+  files.set("/poll.js", ["poll.js", "text/javascript"]);
+  files.set("/version.json", ["version.json", "application/json"]);
+  version(1, "Watch for the next edit without reloading.");
+  writeFileSync(
+    "index.html",
+    `<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PeekFinch live trial</title>
+<style>
+body { margin: 2rem auto; padding: 1rem; max-width: 32rem; font: 19px/1.5 system-ui; background: #102233; color: white }
+output { padding: .25rem .75rem; border-radius: 1rem; background: #a42634 }
+output.live { background: #006c4f }
+</style>
+<main>PeekFinch · Loopback trial<h1>Connecting</h1><output>checking</output><p></p></main>
+<script src="/poll.js"></script></html>`,
+  );
+  // The connector's CSP requires a same-origin script, even for this sample.
+  writeFileSync(
+    "poll.js",
+    `const badge = document.querySelector("output");
+async function poll() {
+  try {
+    const response = await fetch("/version.json", { cache: "no-store" });
+    if (!response.ok) throw Error();
+    const { number, instruction } = await response.json();
+    document.querySelector("h1").textContent = "Version " + number;
+    document.querySelector("p").textContent = instruction;
+    badge.className = badge.textContent = "live";
+  } catch {
+    badge.className = badge.textContent = "disconnected";
+  }
+  setTimeout(poll, 400);
+}
+poll();`,
+  );
+}
 let browser, connector, exited, installed, port, ready;
 let step = "install";
 // Let the current bounded operation finish before touching its resources.
@@ -94,6 +141,9 @@ function stop(generation) {
 }
 
 async function trial() {
+  console.error(
+    "LOCAL_SYNTHETIC | Loopback only. Simulated tunnel and Access identity. No phone, cellular, Cloudflare or shared routing tested.",
+  );
   assert.equal(process.versions.node.split(".")[0], "24");
   const { chromium } = await import("playwright-core");
   const { exportJWK, generateKeyPair, SignJWT } = await import("jose");
@@ -115,7 +165,8 @@ async function trial() {
   mkdirSync(root);
   process.chdir(root);
   execFileSync("git", ["init", "-q", "-b", "main"], { env });
-  writeFileSync("index.html", "<h1>First version</h1>");
+  if (live) liveSample();
+  else writeFileSync("index.html", "<h1>First version</h1>");
   app.listen(0, loopback);
   await once(app, "listening");
   port = app.address().port;
@@ -198,18 +249,37 @@ async function trial() {
   });
   result.environment.chromium = browser.version();
   const owner = await browser.newContext();
-  const reviewer = await browser.newContext();
+  const reviewer = await browser.newContext(
+    live
+      ? {
+          viewport: { width: 390, height: 844 },
+          isMobile: true,
+          hasTouch: true,
+        }
+      : {},
+  );
   const endpoint = "http://" + loopback + ":" + gatewayPort;
+  const pollUrl = published.url + "/version.json";
   const authenticated = { host, "cf-access-jwt-assertion": token };
   // Replace the tunnel, never resolve a preview domain or follow a redirect.
   async function connect(context, headers) {
     await context.route("**/*", async (route) => {
-      if (route.request().url() !== published.url + "/") return route.abort();
-      const response = await context.request.get(endpoint, {
-        headers,
-        maxRedirects: 0,
-      });
-      await route.fulfill({ response });
+      const url = new URL(route.request().url());
+      if (
+        url.origin !== published.url ||
+        !files.has(url.pathname) ||
+        url.search
+      )
+        return route.abort();
+      try {
+        const response = await context.request.get(endpoint + url.pathname, {
+          headers,
+          maxRedirects: 0,
+        });
+        await route.fulfill({ response });
+      } catch {
+        await route.abort().catch(() => {});
+      }
     });
   }
   await connect(owner, { host });
@@ -219,12 +289,26 @@ async function trial() {
     const response = await page.goto(published.url);
     assert.equal(response.status(), status);
     if (title) assert.equal(await page.locator("h1").textContent(), title);
-    else assert.equal((await response.body()).length, 0);
+    if (status !== 200) assert.equal((await response.body()).length, 0);
   };
   const page = await reviewer.newPage();
-  await open(page, 200, "First version");
+  page.setDefaultTimeout(10000);
+  async function seeVersion(number) {
+    await page
+      .getByRole("heading", { name: "Version " + number, exact: true })
+      .waitFor();
+    await page.locator("output.live").waitFor();
+    assert.ok(await page.locator("p").textContent());
+  }
+  await open(page, 200, live ? null : "First version");
+  if (live) await seeVersion(1);
+  const initialDocument = live && (await page.locator("h1").elementHandle());
   result.firstUsableMs = elapsed(started);
-  pass("second Chromium context rendered First version");
+  pass(
+    live
+      ? "Version 1 live in mobile Chromium viewport"
+      : "second Chromium context rendered First version",
+  );
   step = "isolation";
   await open(await owner.newPage(), 403);
   for (const [headers, expected] of [
@@ -242,26 +326,58 @@ async function trial() {
 
   step = "live edit";
   const edit = performance.now();
-  writeFileSync("index.html", "<h1>Edited version</h1>");
+  if (live) version(2, "Next, watch the badge while the browser goes offline.");
+  else writeFileSync("index.html", "<h1>Edited version</h1>");
   const updated = cli("update");
   assert.equal(updated.url, published.url);
   assert.equal(updated.lifecycle.generation, generation);
-  await open(page, 200, "Edited version");
+  if (live) await seeVersion(2);
+  else await open(page, 200, "Edited version");
   result.editMs = elapsed(edit);
-  pass("preview update sample and reviewer reload rendered Edited version");
+  pass(
+    live
+      ? "Version 2 appeared without reload"
+      : "preview update sample and reviewer reload rendered Edited version",
+  );
   step = "reconnect";
   // A fulfilled Playwright route would otherwise mask Chromium's offline state.
   await reviewer.setOffline(true);
-  await reviewer.unrouteAll();
-  await assert.rejects(page.reload(), /ERR_INTERNET_DISCONNECTED/);
+  await reviewer.unrouteAll({ behavior: "wait" });
+  if (live) {
+    const failed = await page.waitForEvent(
+      "requestfailed",
+      (request) => request.url() === pollUrl,
+    );
+    assert.match(failed.failure().errorText, /ERR_INTERNET_DISCONNECTED/);
+    await page.locator("output.disconnected").waitFor();
+    version(3, "Back online. Watch for another edit.");
+    pass("disconnected badge visible while offline");
+  } else await assert.rejects(page.reload(), /ERR_INTERNET_DISCONNECTED/);
   await connect(reviewer, authenticated);
   await reviewer.setOffline(false);
-  await open(page, 200, "Edited version");
-  pass("reviewer offline reload failed, reconnect rendered Edited version");
+  if (live) {
+    await seeVersion(3);
+    version(4, "Next, access will stop. Reload must fail.");
+    await seeVersion(4);
+    assert(await initialDocument.evaluate((heading) => heading.isConnected));
+    pass(
+      "Version 3 on reconnect and Version 4 after reconnect in the original document",
+    );
+  } else {
+    await open(page, 200, "Edited version");
+    pass("reviewer offline reload failed, reconnect rendered Edited version");
+  }
 
   step = "revoke";
   const revoke = performance.now();
   stop(generation);
+  if (live) {
+    await page.waitForResponse(
+      (response) => response.url() === pollUrl && response.status() === 404,
+    );
+    await page.locator("output.disconnected").waitFor();
+    pass("live poll denied with 404 and badge disconnected");
+  }
   await open(page, 404);
   result.revokeMs = elapsed(revoke);
   pass("preview stop sample revoked this generation, reviewer received 404");
