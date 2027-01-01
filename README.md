@@ -53,6 +53,7 @@ npm test
 Use Node 24, the [install prerequisites](#install-for-evaluation) and free TCP port 48971.
 From a trusted checkout, prepare the default npm cache and Chromium once.
 These downloads require internet access. The trial itself runs offline.
+The optional `playwright-core` tool is intentionally outside `package-lock.json` and installed with `--no-save`.
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
@@ -61,14 +62,16 @@ npm install --no-save --ignore-scripts --no-audit --no-fund playwright-core@1.66
 node scripts/local-owner-trial.js
 ```
 
-Expect `PASS` lines on stderr and one JSON line on stdout. Run the last command again
-to repeat. Each run installs into a fresh temporary HOME, starts a sample Git
+Expect `PASS` lines on stderr and one JSON line on stdout. Each run also appends
+one line to `~/.local/state/peekfinch/owner-trials.jsonl`, including failed runs.
+A modified checkout reports `-dirty` and a source archive reports `unknown`.
+Run the last command again to repeat. Each run installs into a fresh temporary HOME, starts a sample Git
 worktree and runs the installed `preview serve` and `preview publish sample`.
 A second Chromium context sees **First version**. Anonymous access returns 403.
 The gateway rejects a management Host (404) and management Origin (403).
 After a file edit and `preview update sample`, the reviewer sees **Edited version**
 on reload, loses access while Chromium is offline and sees the edit again on reconnect. `preview stop sample` revokes the same generation (404).
-The old assertion still fails after republication (403). The script stops that
+The old assertion still fails in a fresh browser context after republication (403). The script stops that
 replacement too, closes the browser, connector and app, checks both ports can
 be rebound, runs `./uninstall.sh` and removes only its scratch directory.
 
