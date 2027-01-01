@@ -1,4 +1,5 @@
 // Run from a trusted checkout. See README for the offline prerequisites.
+import { finishTrial } from "./trial-baseline.js";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -19,7 +20,6 @@ import net from "node:net";
 import { homedir, release } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { finishTrial } from "./trial-baseline.js";
 
 const started = performance.now();
 const baseline = process.argv[2] === "--baseline";
@@ -451,8 +451,9 @@ try {
   });
   result.cleanupMs = elapsed(cleanupStart);
   if (interrupt.signal.aborted) fail("interrupted", interrupt.signal.reason);
-  const dir = join(homedir(), ".local/state/peekfinch");
+  let baselineDir;
   await cleanup("baseline log", () => {
+    const dir = join(homedir(), ".local/state/peekfinch");
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     appendFileSync(
       join(dir, "owner-trials.jsonl"),
@@ -466,6 +467,7 @@ try {
           constants.O_NOFOLLOW,
       },
     );
+    if (baseline) baselineDir = dir;
   });
-  finishTrial(result, baseline ? dir : null);
+  finishTrial(result, baselineDir);
 }
