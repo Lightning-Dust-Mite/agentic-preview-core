@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,4 +39,22 @@ test("baseline files preserve distinct live runs and unknown or dirty revisions"
     dirty: null,
   });
   assert.equal(statSync(clean).mode & 0o077, 0);
+});
+
+test("a failed baseline write reports failure and exits without a PASS summary", () => {
+  // A regular file as the parent fails even for users who can bypass mode bits.
+  const child = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "--eval",
+      `import { finishTrial } from "./trial-baseline.js";
+       finishTrial({ scope: "LOCAL_SYNTHETIC", revision: "unknown", failures: [] }, "trial-baseline.js");`,
+    ],
+    { cwd: import.meta.dirname, encoding: "utf8" },
+  );
+  assert.equal(child.status, 1);
+  assert.match(child.stderr, /^FAIL baseline file ENOTDIR$/m);
+  assert.doesNotMatch(child.stderr, /^PASS\b/m);
+  assert.deepEqual(JSON.parse(child.stdout).failures, ["baseline file"]);
 });
