@@ -3,6 +3,8 @@ import test from "node:test";
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
+import { DatabaseSync } from "node:sqlite";
+import { signedDelivery } from "./delivery-fixture.js";
 import {
   mkdtempSync,
   existsSync,
@@ -19,8 +21,8 @@ process.env.HOME = home;
 test.after(() => rmSync(home, { recursive: true, force: true }));
 const journal = await import("../lifecycle.js");
 const { register } = await import("../registry.js");
-const { listen, reconcile } = await import("./sync.js");
-const { provider } = await import("./provider.js");
+const { listen, reconcile, transaction } = await import("./sync.js");
+const { provider, verifyDelivery } = await import("./provider.js");
 
 for (const platform of ["github", "gitlab"])
   test(
@@ -259,6 +261,7 @@ for (const platform of ["github", "gitlab"])
       assert.ok(!note.body.includes(stopping.config.url));
 
       const first = await publish();
+      const oldClose = signedDelivery(first.config, gh ? "closed" : "close");
       head = commit("second");
       deny = true;
       await assert.rejects(first.sync(), /PROVIDER_403/);
@@ -306,7 +309,39 @@ for (const platform of ["github", "gitlab"])
       assert.equal(outcome("review"), "released");
       assert.ok(!note.body.includes("https:"));
       const second = await publish();
+      const otherRoot = join(home, platform + "-other");
+      git("clone", "-q", "--local", root, otherRoot);
+      const other = await register(
+        {
+          ...second.route.service,
+          root: otherRoot,
+          host: "other-" + platform + ".example.test",
+          aud: randomBytes(32).toString("hex"),
+        },
+        journal,
+      );
+      t.after(() => other.stop());
+      const unrelated = await other.action("publish");
+
+      // LOCAL_SYNTHETIC: the replacement receiver sees a delayed close for the
+      // previous SHA. Only a fresh provider read can authorize withdrawal.
+      const db = new DatabaseSync(":memory:");
+      t.after(() => db.close());
+      const receiverBinding = { ...oldClose.binding, ...second.config };
+      const deliver = ({ headers, body }) =>
+        transaction(
+          db,
+          receiverBinding,
+          verifyDelivery(receiverBinding, headers, body),
+          second.sync,
+        );
+      assert.equal((await deliver(oldClose)).state, "git-tree");
+      assert.equal(journal.observe(second.config).desired, "active");
+      assert.ok(note.body.includes(second.config.url));
       closed = true;
+      // Even after the provider state changes, identical signed bytes are a replay.
+      await assert.rejects(deliver(oldClose), /REPLAY/);
+      assert.equal(journal.observe(second.config).desired, "active");
       await assert.rejects(first.sync(), /STALE_GENERATION/);
       const stale = await receive(first);
       await scheduled.shift()();
@@ -319,7 +354,12 @@ for (const platform of ["github", "gitlab"])
       const suffix = "\r\n\r\nKeep this feedback.";
       note.body = prefix + note.body.replaceAll("\n", "\r\n") + suffix;
       rmSync(root, { recursive: true });
-      const pending = await second.sync();
+      const close = signedDelivery(second.config, gh ? "closed" : "close");
+      const pending = await deliver(close);
+      assert.equal(pending.generation, second.config.generation);
+      assert.equal(journal.observe(second.config).desired, "stopped");
+      assert.equal(journal.observe(first.config).cleanup, "verified");
+      await assert.rejects(deliver(close), /REPLAY/);
       assert.equal(pending.access, "unknown");
       assert.equal(pending.cleanup, "pending");
       assert.ok(!note.body.includes("https:"));
@@ -333,7 +373,17 @@ for (const platform of ["github", "gitlab"])
       assert.doesNotMatch(note.body, /(?<!\r)\n/);
       assert.ok(!note.body.includes(second.config.url));
       closed = false;
-      assert.equal((await second.sync()).state, "suspended");
+      const reopen = signedDelivery(second.config, gh ? "reopened" : "reopen");
+      assert.equal((await deliver(reopen)).state, "suspended");
+      assert.equal(second.route.active(), false);
+      assert.equal(journal.observe(second.config).access, "revoked");
+      const surviving = await other.action("get");
+      assert.equal(surviving.state, "published");
+      assert.equal(
+        surviving.lifecycle.generation,
+        unrelated.lifecycle.generation,
+      );
+      assert.equal(journal.observe(unrelated.lifecycle).desired, "active");
       assert.ok(!note.body.includes("https:"));
       assert.equal(journal.observe(live).desired, "active");
       const response = once(sentinel.stdout, "data", {
