@@ -48,6 +48,41 @@ npm test
 ./install.sh
 ```
 
+### Rehearse a single-owner review on loopback
+
+Use Node 24, the [install prerequisites](#install-for-evaluation) and free TCP port 48971.
+From a trusted checkout, prepare the default npm cache and Chromium once.
+These downloads require internet access. The trial itself runs offline.
+
+```sh
+npm ci --ignore-scripts --no-audit --no-fund
+npm install --no-save --ignore-scripts --no-audit --no-fund playwright-core@1.66.0
+./node_modules/.bin/playwright-core install chromium --only-shell
+node scripts/local-owner-trial.js
+```
+
+Expect `PASS` lines on stderr and one JSON line on stdout. Run the last command again
+to repeat. Each run installs into a fresh temporary HOME, starts a sample Git
+worktree and runs the installed `preview serve` and `preview publish sample`.
+A second Chromium context sees **First version**. Anonymous access returns 403.
+The gateway rejects a management Host (404) and management Origin (403).
+After a file edit and `preview update sample`, the reviewer sees **Edited version**
+on reload, loses access while Chromium is offline and sees the edit again on reconnect. `preview stop sample` revokes the same generation (404).
+The old assertion still fails after republication (403). The script stops that
+replacement too, closes the browser, connector and app, checks both ports can
+be rebound, runs `./uninstall.sh` and removes only its scratch directory.
+
+**LOCAL_SYNTHETIC.** The browser forwards the reserved preview URL to loopback.
+A temporary key simulates Access identity and its public-key endpoint. The CLI,
+connector, signature checks, registry, lifecycle and browser are real. No shared
+managed routing or provider automation runs. Real Cloudflare, a management site,
+physical devices and cross-network access remain unverified.
+
+Timings count milliseconds from startup through the first rendered heading,
+from write through reload, from stop through denial, and for teardown.
+Zero cost means no paid services were used. A failure exits nonzero and records
+the failed step. Unreached timings are null.
+
 ## Connect a test app
 
 After installation, run this in each terminal that uses the CLI. Confirm it resolves to your installed `~/.local/bin/preview`.
