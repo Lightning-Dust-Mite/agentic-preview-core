@@ -1,11 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHmac, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { signedDelivery } from "./delivery-fixture.js";
 import { provider, verifyDelivery } from "./provider.js";
 import { reconcile, transaction } from "./sync.js";
 
@@ -61,48 +62,10 @@ for (const platform of ["github", "gitlab"]) {
   const config = { ...c, provider: platform };
   const project = { id, full_name: repo, path_with_namespace: repo };
   test(platform + " signed delivery and invalid payloads", () => {
-    const key = randomBytes(32);
-    const secret = gh ? key.toString("hex") : "whsec_" + key.toString("base64");
-    const body = Buffer.from(
-      JSON.stringify(
-        gh
-          ? {
-              action: "synchronize",
-              number,
-              installation: { id: 7 },
-              repository: project,
-              pull_request: {
-                number,
-                base: { repo: project },
-                head: { repo: project },
-              },
-            }
-          : {
-              project,
-              object_kind: "merge_request",
-              object_attributes: { iid: number },
-            },
-      ),
+    const { binding, headers, body, now } = signedDelivery(
+      config,
+      gh ? "synchronize" : "update",
     );
-    const now = Date.now(),
-      time = String(Math.floor(now / 1000));
-    const headers = gh
-      ? {
-          "x-github-event": "pull_request",
-          "x-hub-signature-256":
-            "sha256=" + createHmac("sha256", secret).update(body).digest("hex"),
-        }
-      : {
-          "webhook-id": "msg-test",
-          "webhook-timestamp": time,
-          "webhook-signature":
-            "v1," +
-            createHmac("sha256", key)
-              .update("msg-test." + time + ".")
-              .update(body)
-              .digest("base64"),
-        };
-    const binding = { ...config, secret, installationId: 7 };
     const digest = verifyDelivery(binding, headers, body, now);
     assert.equal(digest.length, 64);
     assert.throws(
