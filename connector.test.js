@@ -30,12 +30,19 @@ test("real sockets, separate audiences, process pinning and selective cleanup", 
       .setSubject("1")
       .sign(privateKey);
   let count = 0;
+  const closed = [];
+  function track(server) {
+    closed.push(once(server, "close"));
+    return listen(t, server);
+  }
   async function app(name) {
-    const port = await listen(
-      t,
+    const port = await track(
       http.createServer((req, res) => {
         count++;
-        res.setHeader("Set-Cookie", "bad=1");
+        res.setHeader("Set-Cookie", [
+          "preview=private; Path=/; Secure",
+          "management=overwrite; Domain=owner.invalid; Path=/; Secure",
+        ]);
         res.end(JSON.stringify([name, req.url, Object.keys(req.headers)]));
       }),
     );
@@ -60,10 +67,12 @@ test("real sockets, separate audiences, process pinning and selective cleanup", 
   await assert.rejects(register({ ...a, root: "/" }));
   const first = await register(a),
     second = await register(b);
-  const port = await listen(
-    t,
-    gateway([first, second], access(team, publicKey)),
-  );
+  const port = await track(gateway([first, second], access(team, publicKey)));
+  // The three listener cleanup hooks run before this verification.
+  t.after(async () => {
+    await Promise.all(closed);
+    assert.equal(first.connections.size + second.connections.size, 0);
+  });
   const token = await sign(a.aud);
   function request(host = a.host, jwt = token, path = "/app", extra = {}) {
     return new Promise((resolve, reject) => {
@@ -75,9 +84,11 @@ test("real sockets, separate audiences, process pinning and selective cleanup", 
             path,
             headers: {
               host,
-              "cf-access-jwt-assertion": jwt,
-              cookie: "private",
-              authorization: "private",
+              ...(jwt && {
+                "cf-access-jwt-assertion": jwt,
+                authorization: "private",
+              }),
+              cookie: "management=private; CF_Authorization=" + token,
               ...extra,
             },
           },
@@ -96,6 +107,10 @@ test("real sockets, separate audiences, process pinning and selective cleanup", 
   await second.action("publish");
   for (const [expected, ...args] of [
     [404, "other.example.org"],
+    // LOCAL_SYNTHETIC: even a valid assertion in a cookie grants no access.
+    [403, a.host, null],
+    [404, "owner.invalid"],
+    [403, a.host, token, "/", { origin: "https://owner.invalid" }],
     [403, b.host],
     [403, a.host, "bad"],
     [403, a.host, await sign(a.aud, "stranger@example.org")],
@@ -104,10 +119,15 @@ test("real sockets, separate audiences, process pinning and selective cleanup", 
     [400, a.host, token, "/%2e%2e/file"],
     [403, a.host, token, "/", { origin: "https://b.example.org" }],
   ]) {
-    assert.equal((await request(...args))[0], expected);
+    const [status, body, headers] = await request(...args);
+    assert.equal(status, expected);
+    assert.equal(body, "");
+    assert.equal(headers["set-cookie"], undefined);
   }
   assert.equal(count, 0);
-  const [status, data, headers] = await request();
+  const [status, data, headers] = await request(a.host, token, "/app", {
+    origin: "https://" + a.host,
+  });
   assert.equal(status, 200);
   assert.deepEqual(JSON.parse(data), ["a", "/app", ["connection", "host"]]);
   assert.equal(
@@ -118,6 +138,17 @@ test("real sockets, separate audiences, process pinning and selective cleanup", 
   await first.action("stop");
   assert.equal((await request())[0], 404);
   assert.equal((await request(b.host, await sign(b.aud)))[0], 200);
+
+  // Cross the whole-second issuance boundary without sleeping.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  t.mock.timers.tick(2000);
+  assert.equal((await first.action("publish")).state, "published");
+  const [denied, body] = await request();
+  assert.equal(denied, 403);
+  assert.equal(body, "");
+  assert.equal(count, 2);
+  assert.equal((await request(a.host, await sign(a.aud)))[0], 200);
+  first.stop();
   second.stop();
 });
 test("stop wins against a pending publication and removal prevents reopening", async (t) => {
