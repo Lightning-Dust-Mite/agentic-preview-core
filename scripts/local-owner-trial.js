@@ -1,4 +1,5 @@
 // Run from a trusted checkout. See README for the offline prerequisites.
+import { finishTrial } from "./trial-baseline.js";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -23,7 +24,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { trialLogDirectory } from "./trial-log.js";
 
 const started = performance.now();
-const live = process.argv[2] === "--live";
+const baseline = process.argv[2] === "--baseline";
+const live = baseline || process.argv[2] === "--live";
 const elapsed = (from) => Math.round(performance.now() - from);
 function revision() {
   const git = (...args) =>
@@ -461,10 +463,7 @@ try {
   });
   result.cleanupMs = elapsed(cleanupStart);
   if (interrupt.signal.aborted) fail("interrupted", interrupt.signal.reason);
-  if (!result.failures.length)
-    pass(
-      "browser and connector closed, both ports free, uninstalled, scratch HOME removed",
-    );
+  let baselineDir;
   await cleanup("baseline log", () => {
     const dir = trialLogDirectory(homedir());
     appendFileSync(
@@ -479,6 +478,7 @@ try {
           constants.O_NOFOLLOW,
       },
     );
+    if (baseline) baselineDir = dir;
   });
-  process.stdout.write(JSON.stringify(result) + "\n");
+  finishTrial(result, baselineDir);
 }
