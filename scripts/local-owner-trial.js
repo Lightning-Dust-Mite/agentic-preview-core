@@ -189,18 +189,18 @@ async function trial() {
   const endpoint = "http://" + loopback + ":" + gatewayPort;
   const authenticated = { host, "cf-access-jwt-assertion": token };
   // Replace the tunnel, never resolve a preview domain or follow a redirect.
-  async function connect(context) {
+  async function connect(context, headers) {
     await context.route("**/*", async (route) => {
       if (route.request().url() !== published.url + "/") return route.abort();
       const response = await context.request.get(endpoint, {
-        headers: context === reviewer ? authenticated : { host },
+        headers,
         maxRedirects: 0,
       });
       await route.fulfill({ response });
     });
   }
-  await connect(owner);
-  await connect(reviewer);
+  await connect(owner, { host });
+  await connect(reviewer, authenticated);
   const open = async (page, status, title) => {
     interrupt.signal.throwIfAborted();
     const response = await page.goto(published.url);
@@ -241,7 +241,7 @@ async function trial() {
   await reviewer.setOffline(true);
   await reviewer.unrouteAll();
   await assert.rejects(page.reload(), /ERR_INTERNET_DISCONNECTED/);
-  await connect(reviewer);
+  await connect(reviewer, authenticated);
   await reviewer.setOffline(false);
   await open(page, 200, "Edited version");
   pass("reviewer offline reload failed, reconnect rendered Edited version");
@@ -256,10 +256,13 @@ async function trial() {
   const replacement = cli("publish");
   assert.equal(replacement.url, published.url);
   assert.notEqual(replacement.lifecycle.generation, generation);
-  await open(page, 403);
+  const fresh = await browser.newContext();
+  assert.deepEqual(await fresh.cookies(), []);
+  await connect(fresh, authenticated);
+  await open(await fresh.newPage(), 403);
   stop(replacement.lifecycle.generation);
   pass(
-    "old assertion refused with 403 on republished URL, replacement stopped",
+    "old assertion refused with 403 in a fresh context on republished URL, replacement stopped",
   );
 }
 
