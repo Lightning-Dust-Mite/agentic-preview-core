@@ -1,9 +1,30 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { once } from "node:events";
+import ws from "ws/package.json" with { type: "json" };
 import { WebSocket, WebSocketServer } from "ws";
 import { register } from "./registry.js";
 import { gateway } from "./gateway.js";
+
+test("ws is patched and both WebSocket modes bound payloads without compression", () => {
+  const [major, minor, patch] = ws.version.split(".").map(Number);
+  assert.ok(
+    major > 8 || (major === 8 && (minor > 23 || (minor === 23 && patch >= 4))),
+    ws.version,
+  );
+  const source = readFileSync(
+    new URL("./websocket.js", import.meta.url),
+    "utf8",
+  );
+  const modes = source.match(/const (?:limits|hotLimits) = \{[^}]*\}/g);
+  assert.equal(modes?.length, 2);
+  for (const mode of modes) {
+    assert.match(mode, /\bperMessageDeflate:\s*false\b/);
+    assert.match(mode, /\bmaxPayload:\s*[1-9]\d*\b/);
+  }
+});
+
 test(
   "opt-in same-origin WS echo and live disconnect on revoke",
   { timeout: 8000 },
