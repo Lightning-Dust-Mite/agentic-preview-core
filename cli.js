@@ -2,6 +2,7 @@
 import { isDeepStrictEqual } from "node:util";
 import http from "node:http";
 import * as journal from "./lifecycle.js";
+import { acquire } from "./provider/lease.js";
 import { mkdirSync, lstatSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
 import { z } from "zod";
@@ -142,11 +143,21 @@ async function prepare(services, requireOnline) {
   }
   return routes;
 }
-async function listen(team, services, routes, listeners, accepting) {
-  const server = gateway(routes, access(team));
+function claimConnector() {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   checkDir(directory);
-  server.listen(48971, "127.0.0.1");
+  // Different gateway ports still share route recovery and worktree sockets.
+  // Keep ownership past managed readiness until the CLI process exits.
+  process.once("exit", acquire(directory, "connector"));
+}
+async function listen(
+  { team, services, listen: port },
+  routes,
+  listeners,
+  accepting,
+) {
+  const server = gateway(routes, access(team));
+  server.listen(port, "127.0.0.1");
   await once(server, "listening");
   listeners.push(server);
   journal.recoverRoutes();
@@ -156,7 +167,7 @@ async function listen(team, services, routes, listeners, accepting) {
     listeners.push(await listenLocal(local, accepting, browserPolicy));
   }
 }
-function reload(path, team, routes) {
+function reload(path, { team, listen }, routes) {
   try {
     const next = privateJSON(path, config);
     for (const route of routes) {
@@ -164,7 +175,8 @@ function reload(path, team, routes) {
         (s) =>
           s.host === route.service.host &&
           s.aud === route.service.aud &&
-          next.team === team,
+          next.team === team &&
+          next.listen === listen,
       );
       if (
         !match ||
@@ -183,11 +195,9 @@ function reload(path, team, routes) {
     for (const route of routes) route.restrict([]);
   }
 }
-async function serve(
-  path,
-  { team, services } = privateJSON(path, config),
-  connect,
-) {
+async function serve(path, settings = privateJSON(path, config), connect) {
+  claimConnector();
+  const { services } = settings;
   const listeners = [];
   let routes = [],
     accepting = false,
@@ -214,14 +224,15 @@ async function serve(
     if (!(await connection.ready())) return lost();
     if (!closed) poll = setTimeout(probe, 2000);
   }
-  const refresh = () => (routes.length ? reload(path, team, routes) : stop());
+  const refresh = () =>
+    routes.length ? reload(path, settings, routes) : stop();
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
   process.on("SIGHUP", refresh);
   try {
     routes = await prepare(services, !!connect);
     if (closed) return;
-    await listen(team, services, routes, listeners, () => accepting);
+    await listen(settings, routes, listeners, () => accepting);
     if (closed) return;
     if (connect) {
       connection = await connect(() => closed, listeners[0]);
@@ -457,9 +468,10 @@ try {
         });
         process.exitCode = 1;
       }
-  } else if (op === "managed" && name && !rest.length)
+  } else if (op === "managed" && name && !rest.length) {
+    claimConnector();
     await (await import("./device.js")).managed(name);
-  else if (op === "serve") await serve(name);
+  } else if (op === "serve") await serve(name);
   else if (op === "start" && name === undefined) {
     const { selfHosted, TransportSetupError } =
       await import("./provider/start.js");
@@ -546,7 +558,7 @@ try {
       error: "START_FAILED",
       check:
         op === "start"
-          ? "Verify setup files, pinned cloudflared digest, listener PIDs and ports 48971 and 48972."
+          ? "Verify setup files, pinned cloudflared digest, listener PIDs, the configured gateway port (default 48971) and readiness port 48972."
           : "Verify private config, worktree, listener PID and connector port.",
     });
   process.exit(1);

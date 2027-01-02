@@ -41,7 +41,7 @@ async function handle(query, routes, browserPolicy) {
   const route = routes.find((r) => r.service.name === name);
   return route ? route.action(op, parsed.data) : { error: "NOT_AUTHORIZED" };
 }
-// Call only after acquiring the exclusive loopback listener and checking
+// Call only after acquiring exclusive connector ownership and checking
 // the owner directory. Expose only the routes in this physical worktree.
 export async function listenLocal(local, accepting, browserPolicy) {
   const socket = socketPath(local[0].service.root);
@@ -77,7 +77,7 @@ export async function listenLocal(local, accepting, browserPolicy) {
       }
     },
   );
-  // The exclusive loopback listener serializes connector startup.
+  // Connector ownership serializes startup across gateway ports.
   const old = lstatSync(socket, { throwIfNoEntry: false });
   if (old) {
     if (!old.isSocket() || old.uid !== process.getuid()) throw Error();

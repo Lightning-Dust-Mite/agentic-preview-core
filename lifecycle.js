@@ -487,7 +487,7 @@ export function released({ id, generation }) {
     return save(db, item);
   });
 }
-// Invoke only after exclusive acquisition of the device's fixed gateway.
+// Invoke only after acquiring connector ownership and binding the gateway.
 // No persisted PID, path or port ever authorizes a destructive OS action.
 export function recoverRoutes() {
   return transaction(true, (db) => {
