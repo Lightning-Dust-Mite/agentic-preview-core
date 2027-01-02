@@ -58,8 +58,8 @@ try {
   await sleep(2000);
   // 3/4 expired JWT and wrong reviewer: established session, then credential becomes invalid -> gateway 403 -> page DENIED, no reopen
   for (const [mode, label] of [["expired", "expired Access JWT"], ["wrongemail", "reviewer not in allow-list"]]) {
-    const { ctx, p } = await mk(); edge.setMode("valid"); await p.goto(url); await until(() => active() === 1); const n0 = opens().length; edge.setMode(mode); edge.cut();
-    const d = await until(async () => (await conn(p)) === "DENIED", 20000); await sleep(4000); const r403 = edge.seen.some((x) => / -> 403$/.test(x)); rec(d && r403 && opens().length === n0, `${label}: real gateway answers 403, page shows DENIED, no reopen`, `denied=${d} gateway_403_seen=${r403} new_opens=${opens().length - n0}`); await ctx.close(); edge.setMode("valid"); await sleep(1500); }
+    const { ctx, p } = await mk(); edge.setMode("valid"); await p.goto(url); await until(() => active() === 1); const n0 = opens().length, s0 = edge.seen.length; edge.setMode(mode); edge.cut();
+    const d = await until(async () => (await conn(p)) === "DENIED", 20000); await sleep(4000); const r403 = edge.seen.slice(s0).some((x) => /\/state -> 403$/.test(x)); rec(d && r403 && opens().length === n0, `${label}: real gateway answers 403, page shows DENIED, no reopen`, `denied=${d} gateway_403_seen=${r403} new_opens=${opens().length - n0}`); await ctx.close(); edge.setMode("valid"); await sleep(1500); }
   // 5 no Access session (edge redirect): DENIED, no reopen
   { const { ctx, p } = await mk(); edge.setMode("valid"); await p.goto(url); await until(() => active() === 1); const n0 = opens().length; edge.setMode("redirect"); edge.cut(); const d = await until(async () => (await conn(p)) === "DENIED", 20000); await sleep(3000);
     rec(d && opens().length === n0, "Access redirect (session gone): DENIED, no reopen", `denied=${d} new_opens=${opens().length - n0}`); await ctx.close(); edge.setMode("valid"); await sleep(1500); }
