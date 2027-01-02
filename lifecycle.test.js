@@ -75,6 +75,27 @@ async function ownerFixture(t, seconds = 180) {
   return { app, settings, save, start, run, home };
 }
 
+async function assertListener(child, port) {
+  const { stdout } = await promisify(execFile)("lsof", [
+    "-nP",
+    "-a",
+    "-p",
+    String(child.pid),
+    "-iTCP",
+    "-sTCP:LISTEN",
+    "-Fn",
+  ]);
+  assert.deepEqual(
+    stdout.split("\n").filter((line) => line.startsWith("n")),
+    ["n127.0.0.1:" + port],
+  );
+}
+
+test("self-hosted gateway defaults to IPv4 loopback on 48971", async (t) => {
+  const { start } = await ownerFixture(t);
+  await assertListener(await start(), 48971);
+});
+
 test(
   "expiry, abrupt connector death, restart and offline service",
   { timeout: 25000 },
