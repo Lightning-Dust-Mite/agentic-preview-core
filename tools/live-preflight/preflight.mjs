@@ -9,8 +9,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms)); const results = [];
 const until = async (f, ms = 8000) => { const t = Date.now() + ms; while (Date.now() < t) { if (await f()) return true; await sleep(100); } return !!(await f()); };
 function mkOrigin() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-pre-")); let o = null;
-  const start = () => new Promise((r) => { o = spawn(process.execPath, [path.join(here, "origin.mjs"), dir], { env: { ...process.env, PF_PORT: PORT }, stdio: ["ignore", "pipe", "inherit"] }); o.stdout.once("data", () => r()); o.once("exit", () => r()); setTimeout(r, 8000); });
-  const kill = () => new Promise((r) => { if (!o) return r(); const c = o; o = null; c.once("exit", r); c.kill("SIGKILL"); });
+  const start = () => new Promise((r, j) => { const t = setTimeout(() => j(new Error("origin start timeout")), 8000); o = spawn(process.execPath, [path.join(here, "origin.mjs"), dir], { env: { ...process.env, PF_PORT: PORT }, stdio: ["ignore", "pipe", "inherit"] }); o.stdout.once("data", () => { clearTimeout(t); r(); }); o.once("exit", () => { clearTimeout(t); o = null; j(new Error("origin exited at start (port busy?)")); }); });
+  const kill = () => new Promise((r) => { if (!o || o.exitCode !== null || o.signalCode) return r(); const c = o; o = null; c.once("exit", r); c.kill("SIGKILL"); });
   const lines = () => { try { return fs.readFileSync(path.join(dir, "conn.log"), "utf8").trim().split("\n"); } catch { return []; } };
   const node = (a) => spawn(process.execPath, [path.join(here, "origin.mjs"), ...a], { stdio: "ignore" });
   return { dir, start, kill, lines, active: () => { const l = lines().at(-1); return l ? Number(l.match(/active=(\d+)/)[1]) : 0; }, opens: () => lines().filter((l) => / open /.test(l)).length,

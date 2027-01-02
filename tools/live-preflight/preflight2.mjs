@@ -8,8 +8,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms)), res = [];
 const until = async (f, ms = 15000) => { const t = Date.now() + ms; while (Date.now() < t) { if (await f()) return true; await sleep(100); } return !!(await f()); };
 async function scenario(eng, name, fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-p2-")); let o = spawn(process.execPath, [path.join(here, "origin.mjs"), dir], { env: { ...process.env, PF_PORT: String(OP), PF_HB_MS: "1000" }, stdio: ["ignore", "pipe", "inherit"] });
-  await new Promise((r, j) => { o.stdout.once("data", r); o.once("exit", () => j(new Error("origin exited at start (port busy?)"))); setTimeout(() => j(new Error("origin start timeout")), 8000); }).catch((e) => { o.kill("SIGKILL"); throw e; });
-  let edge, br; try { edge = createEdge({ port: EP, target: OP }); await edge.listen();
+  let edge, br; try {
+  await new Promise((r, j) => { const t = setTimeout(() => j(new Error("origin start timeout")), 8000); o.stdout.once("data", () => { clearTimeout(t); r(); }); o.once("exit", () => { clearTimeout(t); j(new Error("origin exited at start (port busy?)")); }); });
+  edge = createEdge({ port: EP, target: OP }); await edge.listen();
   br = await pw[eng].launch(); const ctx = await br.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   await ctx.addCookies([{ name: "CF_Authorization", value: COOKIE.split("=")[1], url: BASE }]);
   const lines = (f) => { try { return fs.readFileSync(path.join(dir, f), "utf8").trim().split("\n").filter(Boolean); } catch { return []; } };
