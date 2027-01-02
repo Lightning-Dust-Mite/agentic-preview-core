@@ -180,6 +180,29 @@ test(
 );
 
 test(
+  "self-hosted gateway refuses a listen change on reload without rebinding",
+  { timeout: 15000 },
+  async (t) => {
+    const { settings, save, start, run } = await ownerFixture(t);
+    const port = (settings.listen = await freeGatewayPort());
+    const child = await start();
+    assert.equal((await run("publish")).state, "published");
+    settings.listen = await freeGatewayPort();
+    save();
+    child.kill("SIGHUP");
+    for (let attempt = 0; attempt < 20; attempt++) {
+      if ((await run("get")).state === "stopped") break;
+    }
+    assert.equal((await run("get")).state, "stopped");
+    await assert.rejects(
+      run("publish"),
+      (e) => JSON.parse(e.stdout).error === "NOT_AUTHORIZED",
+    );
+    await assertListener(child, port);
+  },
+);
+
+test(
   "expiry, abrupt connector death, restart and offline service",
   { timeout: 25000 },
   async (t) => {
