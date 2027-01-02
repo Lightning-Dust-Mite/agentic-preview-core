@@ -262,7 +262,7 @@ export async function provision(c, api, state, save, output) {
   const connector = config.parse({ team: c.team, services });
   const ingress = services.map((s) => ({
     hostname: s.host,
-    service: "http://127.0.0.1:48971",
+    service: "http://127.0.0.1:" + connector.listen,
     originRequest: {
       access: { required: true, teamName: c.team, audTag: [s.aud] },
     },

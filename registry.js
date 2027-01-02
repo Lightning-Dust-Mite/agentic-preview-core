@@ -69,6 +69,12 @@ const base = z.strictObject({
 export const config = z
   .strictObject({
     team: id,
+    listen: z
+      .int()
+      .min(1024)
+      .max(65535)
+      .refine((port) => port !== 48972)
+      .default(48971),
     services: z
       .array(
         z.union([
@@ -93,6 +99,7 @@ export const config = z
       )
       .min(1),
   })
+  .refine(({ services, listen }) => services.every((s) => s.port !== listen))
   .refine(({ services }) =>
     services.every(
       (s) => s.requestLimits?.webSockets === undefined || !!s.websocketPath,

@@ -16,74 +16,237 @@ import { fileURLToPath } from "node:url";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+async function ownerFixture(t, seconds = 180) {
+  const home = mkdtempSync(join(tmpdir(), "p-"));
+  const options = { env: { HOME: home, PATH: "/bin:/usr/bin:/usr/sbin" } };
+  const app = http
+    .createServer((req, res) => res.end("workshop"))
+    .listen(0, "127.0.0.1");
+  await once(app, "listening");
+  let child;
+  t.after(async () => {
+    if (child?.exitCode === null && !child.signalCode) {
+      child.kill();
+      await once(child, "exit");
+    }
+    app.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  const path = join(home, "owner.json");
+  const settings = {
+    team: "fixture",
+    services: [
+      {
+        name: "workshop",
+        port: app.address().port,
+        pid: process.pid,
+        host: "workshop.example.invalid",
+        root: process.cwd(),
+        reviewers: ["test@example.org"],
+        aud: "a".repeat(64),
+        seconds,
+      },
+    ],
+  };
+  const save = () =>
+    writeFileSync(path, JSON.stringify(settings), { mode: 0o600 });
+  const cli = fileURLToPath(new URL("./cli.js", import.meta.url));
+  async function start(...args) {
+    save();
+    child = spawn(process.execPath, [...args, cli, "serve", path], options);
+    const result = await Promise.race([
+      once(child.stdout, "data"),
+      once(child, "exit"),
+    ]);
+    assert.match(String(result[0]), /ready/);
+    return child;
+  }
+  const run = async (op) =>
+    JSON.parse(
+      (
+        await promisify(execFile)(
+          process.execPath,
+          [cli, op, "workshop"],
+          options,
+        )
+      ).stdout,
+    );
+  return { app, settings, save, start, run, home, cli, path, options };
+}
+
+async function assertListener(child, port) {
+  const { stdout } = await promisify(execFile)("lsof", [
+    "-nP",
+    "-a",
+    "-p",
+    String(child.pid),
+    "-iTCP",
+    "-sTCP:LISTEN",
+    "-Fn",
+  ]);
+  assert.deepEqual(
+    stdout.split("\n").filter((line) => line.startsWith("n")),
+    ["n127.0.0.1:" + port],
+  );
+}
+
+test("self-hosted gateway defaults to IPv4 loopback on 48971", async (t) => {
+  const { start } = await ownerFixture(t);
+  await assertListener(await start(), 48971);
+});
+
+test("self-hosted gateway accepts only an unreserved integer listen port distinct from every app", async (t) => {
+  const { config } = await import("./registry.js");
+  const { settings } = await ownerFixture(t);
+  const service = settings.services[0];
+  service.port = 3000;
+  settings.services.push({
+    ...service,
+    name: "b",
+    host: "b.example.org",
+    aud: "b".repeat(64),
+    port: 3001,
+  });
+  for (const listen of [1024, 48980, 65535])
+    assert.equal(config.parse({ ...settings, listen }).listen, listen);
+  for (const listen of [1023, 48972, 3000, 3001, 65536, 1024.5, "48980", null])
+    assert.equal(config.safeParse({ ...settings, listen }).success, false);
+  assert.equal(
+    config.safeParse({ ...settings, address: "127.0.0.1" }).success,
+    false,
+  );
+});
+
+async function freeGatewayPort(preferred = 0) {
+  const probe = http.createServer().listen(preferred, "127.0.0.1");
+  try {
+    await once(probe, "listening");
+  } catch (error) {
+    if (preferred && error.code === "EADDRINUSE") return freeGatewayPort();
+    throw error;
+  }
+  const { port } = probe.address();
+  await probe[Symbol.asyncDispose]();
+  return [48971, 48972].includes(port) ? freeGatewayPort() : port;
+}
+
+test(
+  "self-hosted gateway serves an authorized request only on the configured loopback port",
+  { timeout: 15000 },
+  async (t) => {
+    const { exportJWK, generateKeyPair, SignJWT } = await import("jose");
+    const { text } = await import("node:stream/consumers");
+    const { settings, start, run, home } = await ownerFixture(t);
+    settings.listen = await freeGatewayPort(48980);
+    t.diagnostic("loopback port " + settings.listen);
+    const [service] = settings.services;
+    const issuer = "https://" + settings.team + ".cloudflareaccess.com";
+    const { publicKey, privateKey } = await generateKeyPair("RS256");
+    const stub = join(home, "access.mjs");
+    writeFileSync(
+      stub,
+      `globalThis.fetch = async url => {
+    if (String(url) !== "${issuer}/cdn-cgi/access/certs") throw Error("Unexpected fetch");
+    return Response.json({keys: [${JSON.stringify(await exportJWK(publicKey))}]});
+  };`,
+    );
+    const child = await start("--import", stub);
+    await assertListener(child, settings.listen);
+    assert.equal((await run("publish")).state, "published");
+    const token = await new SignJWT({ email: service.reviewers[0] })
+      .setProtectedHeader({ alg: "RS256" })
+      .setIssuer(issuer)
+      .setAudience(service.aud)
+      .setSubject("trial")
+      .setIssuedAt()
+      .setExpirationTime("5m")
+      .sign(privateKey);
+    async function request(headers) {
+      const req = http.get({
+        hostname: "127.0.0.1",
+        port: settings.listen,
+        headers: { host: service.host, ...headers },
+      });
+      const [res] = await once(req, "response");
+      return [res.statusCode, await text(res)];
+    }
+    assert.deepEqual(await request(), [403, ""]);
+    assert.deepEqual(await request({ "cf-access-jwt-assertion": token }), [
+      200,
+      "workshop",
+    ]);
+  },
+);
+
+test(
+  "self-hosted gateway refuses a listen change on reload without rebinding",
+  { timeout: 15000 },
+  async (t) => {
+    const { settings, save, start, run } = await ownerFixture(t);
+    const port = (settings.listen = await freeGatewayPort());
+    const child = await start();
+    assert.equal((await run("publish")).state, "published");
+    settings.listen = await freeGatewayPort();
+    save();
+    child.kill("SIGHUP");
+    for (let attempt = 0; attempt < 20; attempt++) {
+      if ((await run("get")).state === "stopped") break;
+    }
+    assert.equal((await run("get")).state, "stopped");
+    await assert.rejects(
+      run("publish"),
+      (e) => JSON.parse(e.stdout).error === "NOT_AUTHORIZED",
+    );
+    await assertListener(child, port);
+  },
+);
+
+test(
+  "a second gateway on another port cannot replace live IPC or retire the published generation",
+  { timeout: 15000 },
+  async (t) => {
+    const { settings, start, run, save, cli, path, options } =
+      await ownerFixture(t);
+    settings.listen = await freeGatewayPort();
+    await start();
+    const published = await run("publish");
+    assert.equal(published.state, "published");
+    settings.listen = await freeGatewayPort();
+    save();
+    await assert.rejects(
+      promisify(execFile)(process.execPath, [cli, "serve", path], {
+        ...options,
+        timeout: 5000,
+      }),
+      (e) => e.code === 1 && JSON.parse(e.stdout).error === "START_FAILED",
+    );
+    const current = await run("get");
+    assert.equal(current.state, "published");
+    assert.equal(current.lifecycle.generation, published.lifecycle.generation);
+  },
+);
+
 test(
   "expiry, abrupt connector death, restart and offline service",
   { timeout: 25000 },
   async (t) => {
-    const home = mkdtempSync(join(tmpdir(), "p-"));
-    const options = { env: { HOME: home, PATH: "/bin:/usr/bin:/usr/sbin" } };
-    const app = http.createServer().listen(0, "127.0.0.1");
-    await once(app, "listening");
-    let child;
-    t.after(() => {
-      if (child?.exitCode === null && !child.signalCode) child.kill();
-      app.close();
-      rmSync(home, { recursive: true, force: true });
-    });
-    const path = join(home, "owner.json");
-    writeFileSync(
-      path,
-      JSON.stringify({
-        team: "fixture",
-        services: [
-          {
-            name: "workshop",
-            port: app.address().port,
-            pid: process.pid,
-            host: "workshop.example.invalid",
-            root: process.cwd(),
-            reviewers: ["test@example.org"],
-            aud: "a".repeat(64),
-            seconds: 1,
-          },
-        ],
-      }),
-      { mode: 0o600 },
-    );
-    const cli = fileURLToPath(new URL("./cli.js", import.meta.url));
-    async function start() {
-      child = spawn(process.execPath, [cli, "serve", path], options);
-      const result = await Promise.race([
-        once(child.stdout, "data"),
-        once(child, "exit"),
-      ]);
-      assert.match(String(result[0]), /ready/);
-    }
-    const run = async (op) =>
-      JSON.parse(
-        (
-          await promisify(execFile)(
-            process.execPath,
-            [cli, op, "workshop"],
-            options,
-          )
-        ).stdout,
-      );
-    await start();
+    const { app, start, run } = await ownerFixture(t, 1);
+    let child = await start();
     assert.equal((await run("publish")).state, "published");
     await new Promise((resolve) => setTimeout(resolve, 1100));
     assert.equal((await run("get")).state, "stopped");
     await run("publish");
     child.kill("SIGKILL");
     await once(child, "exit");
-    await start();
+    child = await start();
     assert.equal((await run("get")).state, "stopped");
     app.close();
     assert.equal((await run("get")).state, "offline");
     assert.equal((await run("suspend")).state, "suspended");
     child.kill();
     await once(child, "exit");
-    await start();
+    child = await start();
     assert.equal((await run("get")).state, "suspended");
     await assert.rejects(run("publish"), (e) =>
       e.stdout.includes("REVIEW_SUSPENDED"),
