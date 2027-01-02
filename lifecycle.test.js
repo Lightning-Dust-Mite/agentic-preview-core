@@ -16,74 +16,85 @@ import { fileURLToPath } from "node:url";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+async function ownerFixture(t, seconds = 180) {
+  const home = mkdtempSync(join(tmpdir(), "p-"));
+  const options = { env: { HOME: home, PATH: "/bin:/usr/bin:/usr/sbin" } };
+  const app = http
+    .createServer((req, res) => res.end("workshop"))
+    .listen(0, "127.0.0.1");
+  await once(app, "listening");
+  let child;
+  t.after(async () => {
+    if (child?.exitCode === null && !child.signalCode) {
+      child.kill();
+      await once(child, "exit");
+    }
+    app.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  const path = join(home, "owner.json");
+  const settings = {
+    team: "fixture",
+    services: [
+      {
+        name: "workshop",
+        port: app.address().port,
+        pid: process.pid,
+        host: "workshop.example.invalid",
+        root: process.cwd(),
+        reviewers: ["test@example.org"],
+        aud: "a".repeat(64),
+        seconds,
+      },
+    ],
+  };
+  const save = () =>
+    writeFileSync(path, JSON.stringify(settings), { mode: 0o600 });
+  const cli = fileURLToPath(new URL("./cli.js", import.meta.url));
+  async function start(...args) {
+    save();
+    child = spawn(process.execPath, [...args, cli, "serve", path], options);
+    const result = await Promise.race([
+      once(child.stdout, "data"),
+      once(child, "exit"),
+    ]);
+    assert.match(String(result[0]), /ready/);
+    return child;
+  }
+  const run = async (op) =>
+    JSON.parse(
+      (
+        await promisify(execFile)(
+          process.execPath,
+          [cli, op, "workshop"],
+          options,
+        )
+      ).stdout,
+    );
+  return { app, settings, save, start, run, home };
+}
+
 test(
   "expiry, abrupt connector death, restart and offline service",
   { timeout: 25000 },
   async (t) => {
-    const home = mkdtempSync(join(tmpdir(), "p-"));
-    const options = { env: { HOME: home, PATH: "/bin:/usr/bin:/usr/sbin" } };
-    const app = http.createServer().listen(0, "127.0.0.1");
-    await once(app, "listening");
-    let child;
-    t.after(() => {
-      if (child?.exitCode === null && !child.signalCode) child.kill();
-      app.close();
-      rmSync(home, { recursive: true, force: true });
-    });
-    const path = join(home, "owner.json");
-    writeFileSync(
-      path,
-      JSON.stringify({
-        team: "fixture",
-        services: [
-          {
-            name: "workshop",
-            port: app.address().port,
-            pid: process.pid,
-            host: "workshop.example.invalid",
-            root: process.cwd(),
-            reviewers: ["test@example.org"],
-            aud: "a".repeat(64),
-            seconds: 1,
-          },
-        ],
-      }),
-      { mode: 0o600 },
-    );
-    const cli = fileURLToPath(new URL("./cli.js", import.meta.url));
-    async function start() {
-      child = spawn(process.execPath, [cli, "serve", path], options);
-      const result = await Promise.race([
-        once(child.stdout, "data"),
-        once(child, "exit"),
-      ]);
-      assert.match(String(result[0]), /ready/);
-    }
-    const run = async (op) =>
-      JSON.parse(
-        (
-          await promisify(execFile)(
-            process.execPath,
-            [cli, op, "workshop"],
-            options,
-          )
-        ).stdout,
-      );
-    await start();
+    const { app, start, run } = await ownerFixture(t, 1);
+    let child = await start();
     assert.equal((await run("publish")).state, "published");
     await new Promise((resolve) => setTimeout(resolve, 1100));
     assert.equal((await run("get")).state, "stopped");
     await run("publish");
     child.kill("SIGKILL");
     await once(child, "exit");
-    await start();
+    child = await start();
     assert.equal((await run("get")).state, "stopped");
     app.close();
     assert.equal((await run("get")).state, "offline");
     assert.equal((await run("suspend")).state, "suspended");
     child.kill();
     await once(child, "exit");
-    await start();
+    child = await start();
     assert.equal((await run("get")).state, "suspended");
     await assert.rejects(run("publish"), (e) =>
       e.stdout.includes("REVIEW_SUSPENDED"),
