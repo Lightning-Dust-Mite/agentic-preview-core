@@ -118,6 +118,67 @@ test("self-hosted gateway accepts only an unreserved integer listen port distinc
   );
 });
 
+async function freeGatewayPort(preferred = 0) {
+  const probe = http.createServer().listen(preferred, "127.0.0.1");
+  try {
+    await once(probe, "listening");
+  } catch (error) {
+    if (preferred && error.code === "EADDRINUSE") return freeGatewayPort();
+    throw error;
+  }
+  const { port } = probe.address();
+  await probe[Symbol.asyncDispose]();
+  return [48971, 48972].includes(port) ? freeGatewayPort() : port;
+}
+
+test(
+  "self-hosted gateway serves an authorized request only on the configured loopback port",
+  { timeout: 15000 },
+  async (t) => {
+    const { exportJWK, generateKeyPair, SignJWT } = await import("jose");
+    const { text } = await import("node:stream/consumers");
+    const { settings, start, run, home } = await ownerFixture(t);
+    settings.listen = await freeGatewayPort(48980);
+    t.diagnostic("loopback port " + settings.listen);
+    const [service] = settings.services;
+    const issuer = "https://" + settings.team + ".cloudflareaccess.com";
+    const { publicKey, privateKey } = await generateKeyPair("RS256");
+    const stub = join(home, "access.mjs");
+    writeFileSync(
+      stub,
+      `globalThis.fetch = async url => {
+    if (String(url) !== "${issuer}/cdn-cgi/access/certs") throw Error("Unexpected fetch");
+    return Response.json({keys: [${JSON.stringify(await exportJWK(publicKey))}]});
+  };`,
+    );
+    const child = await start("--import", stub);
+    await assertListener(child, settings.listen);
+    assert.equal((await run("publish")).state, "published");
+    const token = await new SignJWT({ email: service.reviewers[0] })
+      .setProtectedHeader({ alg: "RS256" })
+      .setIssuer(issuer)
+      .setAudience(service.aud)
+      .setSubject("trial")
+      .setIssuedAt()
+      .setExpirationTime("5m")
+      .sign(privateKey);
+    async function request(headers) {
+      const req = http.get({
+        hostname: "127.0.0.1",
+        port: settings.listen,
+        headers: { host: service.host, ...headers },
+      });
+      const [res] = await once(req, "response");
+      return [res.statusCode, await text(res)];
+    }
+    assert.deepEqual(await request(), [403, ""]);
+    assert.deepEqual(await request({ "cf-access-jwt-assertion": token }), [
+      200,
+      "workshop",
+    ]);
+  },
+);
+
 test(
   "expiry, abrupt connector death, restart and offline service",
   { timeout: 25000 },
