@@ -48,9 +48,11 @@ async function probe() {
       r.status === 0 ||
       r.status === 302 ||
       r.status === 401 ||
-      r.status === 403
+      r.status === 403 ||
+      r.status === 404 ||
+      r.status === 410
     ) {
-      add("denied", "access-invalid");
+      add("denied", "access-invalid-or-stopped");
       status("存取已失效（被撤銷或到期）— 不再重試", false);
       $("c").textContent = "DENIED";
       return "denied";
