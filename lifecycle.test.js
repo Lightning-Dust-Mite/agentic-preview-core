@@ -72,7 +72,7 @@ async function ownerFixture(t, seconds = 180) {
         )
       ).stdout,
     );
-  return { app, settings, save, start, run, home };
+  return { app, settings, save, start, run, home, cli, path, options };
 }
 
 async function assertListener(child, port) {
@@ -199,6 +199,31 @@ test(
       (e) => JSON.parse(e.stdout).error === "NOT_AUTHORIZED",
     );
     await assertListener(child, port);
+  },
+);
+
+test(
+  "a second gateway on another port cannot replace live IPC or retire the published generation",
+  { timeout: 15000 },
+  async (t) => {
+    const { settings, start, run, save, cli, path, options } =
+      await ownerFixture(t);
+    settings.listen = await freeGatewayPort();
+    await start();
+    const published = await run("publish");
+    assert.equal(published.state, "published");
+    settings.listen = await freeGatewayPort();
+    save();
+    await assert.rejects(
+      promisify(execFile)(process.execPath, [cli, "serve", path], {
+        ...options,
+        timeout: 5000,
+      }),
+      (e) => e.code === 1 && JSON.parse(e.stdout).error === "START_FAILED",
+    );
+    const current = await run("get");
+    assert.equal(current.state, "published");
+    assert.equal(current.lifecycle.generation, published.lifecycle.generation);
   },
 );
 
