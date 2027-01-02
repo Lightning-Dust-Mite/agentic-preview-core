@@ -13,10 +13,19 @@ Cloudflare Access and not the PeekFinch gateway; real-device, cellular and real-
   sockets, ordered delivery, offline/restart recovery, back-forward navigation (reload path; bfcache restore is NOT_VERIFIED
   locally), refused `POST /rep` and denied state.
 
+- `gateway-preflight.mjs` (+ `fake-access.mjs`, `tlsedge.mjs`): runs the **real** self-hosted gateway (`cli.js serve` from this repo) and
+  route lifecycle against the page in Chromium, with a locally minted Access JWT (local key answers the certs fetch) and a
+  self-signed TLS edge that injects the JWT like Cloudflare would. Asserts: connect, ordered delivery, `POST /rep` pass-through
+  (gateway Origin check), no CSP violation, the gateway's by-design 60 s WebSocket cap followed by a clean single-socket reconnect,
+  TCP reset, expired JWT, reviewer not in the allow-list, missing Access session, and route stop (socket closed, page DENIED).
+  The Access issuer and edge are synthetic; this is not Cloudflare. It binds 127.0.0.1:48980/48981/48990 and uses the owner's
+  `~/.preview-local` (a temporary config file, removed afterwards).
+
 Run (needs `ws` from this repo's dependencies and a `playwright-core` with browsers installed; neither is added to this package):
 
     # PF_PW_FROM is passed to createRequire: a package.json with node_modules/playwright-core next to it
     PF_PW_FROM=/path/to/package.json node tools/live-preflight/preflight.mjs
     PF_PW_FROM=... node tools/live-preflight/preflight2.mjs [chromium|webkit]
+    PF_PW_FROM=... node tools/live-preflight/gateway-preflight.mjs        # ~2.5 min
 
 Not run by `npm test`.
