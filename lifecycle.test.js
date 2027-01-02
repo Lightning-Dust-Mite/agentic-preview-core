@@ -96,6 +96,28 @@ test("self-hosted gateway defaults to IPv4 loopback on 48971", async (t) => {
   await assertListener(await start(), 48971);
 });
 
+test("self-hosted gateway accepts only an unreserved integer listen port distinct from every app", async (t) => {
+  const { config } = await import("./registry.js");
+  const { settings } = await ownerFixture(t);
+  const service = settings.services[0];
+  service.port = 3000;
+  settings.services.push({
+    ...service,
+    name: "b",
+    host: "b.example.org",
+    aud: "b".repeat(64),
+    port: 3001,
+  });
+  for (const listen of [1024, 48980, 65535])
+    assert.equal(config.parse({ ...settings, listen }).listen, listen);
+  for (const listen of [1023, 48972, 3000, 3001, 65536, 1024.5, "48980", null])
+    assert.equal(config.safeParse({ ...settings, listen }).success, false);
+  assert.equal(
+    config.safeParse({ ...settings, address: "127.0.0.1" }).success,
+    false,
+  );
+});
+
 test(
   "expiry, abrupt connector death, restart and offline service",
   { timeout: 25000 },
