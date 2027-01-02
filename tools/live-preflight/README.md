@@ -17,7 +17,7 @@ Cloudflare Access and not the PeekFinch gateway; real-device, cellular and real-
   route lifecycle against the page in Chromium, with a locally minted Access JWT (local key answers the certs fetch) and a
   self-signed TLS edge that injects the JWT like Cloudflare would. Asserts: connect, ordered delivery, `POST /rep` pass-through
   (gateway Origin check), no CSP violation, the gateway's by-design 60 s WebSocket cap followed by a clean single-socket reconnect,
-  TCP reset, expired JWT, reviewer not in the allow-list, missing Access session, and route stop (socket closed, page DENIED).
+  TCP reset, expired JWT, reviewer not in the allow-list, missing Access session, and route stop (socket closed; the sample page renders DENIED for the gateway's 404/410, which is a page choice, not product client behaviour).
   The Access issuer and edge are synthetic; this is not Cloudflare. It binds 127.0.0.1:48980/48981/48990 and uses the owner's
   `~/.preview-local` (a temporary config file, removed afterwards).
 

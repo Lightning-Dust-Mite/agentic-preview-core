@@ -15,7 +15,7 @@ for (const f of ["origin.mjs", "live.html", "live.js"]) fs.copyFileSync(path.joi
 const home = path.join(os.homedir(), ".preview-local"); fs.mkdirSync(path.join(home, "cloudflare"), { recursive: true }); fs.chmodSync(home, 0o700);
 const cfg = path.join(home, "cloudflare", "connector-gwpreflight.json"); let published = false, edge;
 const spawnKid = (args, cwd, env = {}) => { const c = spawn(process.execPath, args, { cwd, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] }); c.out = ""; c.stdout.on("data", (d) => (c.out += d)); c.stderr.on("data", (d) => (c.out += d)); kids.push(c); return c; };
-const cli = (...a) => spawnSync(process.execPath, [path.join(core, "cli.js"), ...a], { cwd: app, encoding: "utf8" });
+const cli = (...a) => spawnSync(process.execPath, [path.join(core, "cli.js"), ...a], { cwd: app, encoding: "utf8", timeout: 30000 });
 const lines = (f) => { try { return fs.readFileSync(path.join(state, f), "utf8").trim().split("\n").filter(Boolean); } catch { return []; } };
 const active = () => { const l = lines("conn.log").at(-1); return l ? Number(l.match(/active=(\d+)/)[1]) : 0; }, opens = () => lines("conn.log").filter((l) => / open /.test(l));
 const bump = (t) => new Promise((r) => spawn(process.execPath, [path.join(app, "origin.mjs"), "--bump", state, t], { stdio: "ignore" }).on("exit", r));
@@ -25,6 +25,7 @@ async function cleanup() {
   fs.rmSync(cfg, { force: true }); fs.rmSync(work, { recursive: true, force: true });
   const busy = [GW, OP, EP].filter((p) => spawnSync("lsof", ["-nP", `-iTCP:${p}`, "-sTCP:LISTEN"], { encoding: "utf8" }).stdout.trim()); console.log(`${busy.length ? "FAIL" : "PASS"} teardown ports free + config/tmp removed ${busy}`); return !busy.length;
 }
+for (const s of ["SIGINT", "SIGTERM"]) process.on(s, async () => { await cleanup(); process.exit(130); }); // never orphan the gateway, ports or the temp connector config
 let okAll = false;
 try {
   const { publicKey, privateKey } = await jose.generateKeyPair("RS256", { extractable: true }), jwk = { ...(await jose.exportJWK(publicKey)), kid: "pf-test", alg: "RS256", use: "sig" };
@@ -49,7 +50,7 @@ try {
     rec(c && (await shown(p)) === "3" && /"e":"v3"/.test(dl) && !csp.length, "connect + v1-v3 + POST /rep via gateway (Origin check passes) + no CSP violation", `active=${active()} shown=v${await shown(p)} device_log_has_v3=${/"e":"v3"/.test(dl)} csp_violations=${csp.length} rep=${edge.seen.filter((x) => x.includes("/rep")).slice(0, 12).join(" | ")}`);
     const n0 = opens().length; const closed = await until(() => lines("conn.log").some((l, i) => i > 0 && / close /.test(l) && Date.parse(l.split(" ")[0]) > t0 - 2000), 80000), life = Math.round((Date.now() - t0) / 1000);
     const re = await until(() => opens().length > n0, 20000); await sleep(3000);
-    rec(closed && life <= 64 && re && active() === 1 && (await conn(p)) !== "DENIED", "gateway caps each WebSocket at <=60 s by design; page reconnects, one socket", `closed=${closed} observed_lifetime_s~${life} reconnected=${re} active=${active()} state=${await conn(p)}`); await ctx.close(); }
+    rec(closed && life >= 50 && life <= 64 && re && active() === 1 && (await conn(p)) !== "DENIED", "gateway caps each WebSocket at <=60 s by design; page reconnects, one socket", `closed=${closed} observed_lifetime_s~${life} reconnected=${re} active=${active()} state=${await conn(p)}`); await ctx.close(); }
   await sleep(2000);
   // 2 genuine TCP cut between browser and edge
   { const { ctx, p } = await mk(); edge.setMode("valid"); await p.goto(url); await until(() => active() === 1); const n0 = opens().length; edge.cut(); const re = await until(() => opens().length > n0, 20000); await sleep(3000);
@@ -58,7 +59,7 @@ try {
   // 3/4 expired JWT and wrong reviewer: established session, then credential becomes invalid -> gateway 403 -> page DENIED, no reopen
   for (const [mode, label] of [["expired", "expired Access JWT"], ["wrongemail", "reviewer not in allow-list"]]) {
     const { ctx, p } = await mk(); edge.setMode("valid"); await p.goto(url); await until(() => active() === 1); const n0 = opens().length; edge.setMode(mode); edge.cut();
-    const d = await until(async () => (await conn(p)) === "DENIED", 20000); await sleep(4000); rec(d && opens().length === n0, `${label}: real gateway refuses (403), page shows DENIED, no reopen`, `denied=${d} new_opens=${opens().length - n0}`); await ctx.close(); edge.setMode("valid"); await sleep(1500); }
+    const d = await until(async () => (await conn(p)) === "DENIED", 20000); await sleep(4000); const r403 = edge.seen.some((x) => / -> 403$/.test(x)); rec(d && r403 && opens().length === n0, `${label}: real gateway answers 403, page shows DENIED, no reopen`, `denied=${d} gateway_403_seen=${r403} new_opens=${opens().length - n0}`); await ctx.close(); edge.setMode("valid"); await sleep(1500); }
   // 5 no Access session (edge redirect): DENIED, no reopen
   { const { ctx, p } = await mk(); edge.setMode("valid"); await p.goto(url); await until(() => active() === 1); const n0 = opens().length; edge.setMode("redirect"); edge.cut(); const d = await until(async () => (await conn(p)) === "DENIED", 20000); await sleep(3000);
     rec(d && opens().length === n0, "Access redirect (session gone): DENIED, no reopen", `denied=${d} new_opens=${opens().length - n0}`); await ctx.close(); edge.setMode("valid"); await sleep(1500); }
