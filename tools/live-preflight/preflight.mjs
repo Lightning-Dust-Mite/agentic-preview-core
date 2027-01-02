@@ -9,7 +9,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms)); const results = [];
 const until = async (f, ms = 8000) => { const t = Date.now() + ms; while (Date.now() < t) { if (await f()) return true; await sleep(100); } return !!(await f()); };
 function mkOrigin() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pf-pre-")); let o = null;
-  const start = () => new Promise((r) => { o = spawn(process.execPath, [path.join(here, "origin.mjs"), dir], { env: { ...process.env, PF_PORT: PORT }, stdio: ["ignore", "pipe", "inherit"] }); o.stdout.once("data", () => r()); });
+  const start = () => new Promise((r) => { o = spawn(process.execPath, [path.join(here, "origin.mjs"), dir], { env: { ...process.env, PF_PORT: PORT }, stdio: ["ignore", "pipe", "inherit"] }); o.stdout.once("data", () => r()); o.once("exit", () => r()); setTimeout(r, 8000); });
   const kill = () => new Promise((r) => { if (!o) return r(); const c = o; o = null; c.once("exit", r); c.kill("SIGKILL"); });
   const lines = () => { try { return fs.readFileSync(path.join(dir, "conn.log"), "utf8").trim().split("\n"); } catch { return []; } };
   const node = (a) => spawn(process.execPath, [path.join(here, "origin.mjs"), ...a], { stdio: "ignore" });
@@ -19,9 +19,9 @@ function mkOrigin() {
 const pageLog = (p) => p.evaluate(() => JSON.parse(localStorage.getItem("pf-live-ws-v1") || "[]"));
 const shown = (p) => p.evaluate(() => document.getElementById("v").textContent);
 async function scenario(name, fn) {
-  const o = mkOrigin(); await o.start(); const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }); let ok = false, ev = "";
-  try { const r = await fn(o, ctx); ok = r.ok; ev = r.ev; } catch (e) { ev = "exception " + String(e.message).slice(0, 160); }
-  results.push(ok); console.log(`${ok ? "PASS" : "FAIL"} [LOCAL_SYNTHETIC] ${name} :: ${ev}`); await ctx.close(); await o.kill(); o.clean();
+  const o = mkOrigin(); let ctx, ok = false, ev = "";
+  try { await o.start(); ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }); const r = await fn(o, ctx); ok = r.ok; ev = r.ev; } catch (e) { ev = "exception " + String(e.message).slice(0, 160); }
+  finally { results.push(ok); console.log(`${ok ? "PASS" : "FAIL"} [LOCAL_SYNTHETIC] ${name} :: ${ev}`); if (ctx) await ctx.close().catch(() => {}); await o.kill(); o.clean(); }
 }
 browser = await chromium.launch();
 await scenario("load -> exactly one server socket, v0 shown", async (o, ctx) => { const p = await ctx.newPage(); await p.goto(URL_); await until(() => o.active() === 1); await sleep(1500);
